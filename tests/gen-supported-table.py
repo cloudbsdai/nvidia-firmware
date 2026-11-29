@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""Print the list of the firmware that the package supports.
+"""Print the table of the firmware that the package supports.
 
 The table is made of two files of the port: the pin table, which says
-which file belongs to which driver version and how big it is and what
-its hash is, and the table of the chip families, which says which file
-each family needs for each driver version.
+which file belongs to which driver version, and the table of the chip
+families, which says which file each family needs for each driver version.
 
-Every file of the pin table is one line of the list.  The families the
-file serves are the families whose files are that file, and the lines of
-products of a family are the lines of the rules that name the family.
+Every family of the table is one row: the lines of products of the
+family, the files it needs and the driver branches that ship them.
 
 usage: gen-supported-table.py [versions.list] [families]
        gen-supported-table.py --codes [versions.list] [families]
@@ -62,16 +60,27 @@ def read_families(path):
     return images, series
 
 
-def families_of(images, series, version, name):
-    """The families a file serves, with the lines of products of each."""
-    out = []
-    for family in images.get((version, name), []):
-        lines = series.get(family, [])
-        if lines:
-            out.append('%s (%s)' % (family, ', '.join(lines)))
-        else:
-            out.append(family)
-    return ', '.join(out)
+def branch_key(branch):
+    return (not branch.isdigit(), int(branch) if branch.isdigit() else 0,
+            branch)
+
+
+def build_rows(rows, images):
+    """Return {family: {image: set of driver branches}}."""
+    out = {}
+    for version, name, _size, _sha in rows:
+        branch = version.split('.')[0]
+        for family in images.get((version, name), []):
+            out.setdefault(family, {}).setdefault(name, set()).add(branch)
+    return out
+
+
+def label(name, have, every):
+    """The file, with its branches when not every branch ships it."""
+    if have == every:
+        return '`%s`' % name
+    ordered = sorted(have, key=branch_key)
+    return '`%s` (%s only)' % (name, ', '.join(ordered))
 
 
 def main():
@@ -99,13 +108,17 @@ def main():
             print(family)
         return 0
 
-    # A list and not a table: a table with a column of sixty-four hash
-    # digits does not fit a narrow screen.  The hash of every file is in
-    # the pin table and in the output of "nvidia-firmware list".
-    for version, name, size, _sha in rows:
-        serves = families_of(images, series, version, name)
-        print('- `%s` of the driver release %s, %s bytes: %s' %
-              (name, version, size, serves))
+    # One row for every family: the cards of the family, the images it
+    # needs and the driver branches (the major version) that ship them.
+    # No hash and no size: both are in "nvidia-firmware list".
+    print('| Family | Example cards | Firmware | Driver branches |')
+    print('|---|---|---|---|')
+    for family, files in sorted(build_rows(rows, images).items()):
+        every = set().union(*files.values())
+        cards = ', '.join(series.get(family, [])) or '-'
+        names = ', '.join(label(n, b, every) for n, b in sorted(files.items()))
+        branches = ', '.join(sorted(every, key=branch_key))
+        print('| `%s` | %s | %s | %s |' % (family, cards, names, branches))
     return 0
 
 
