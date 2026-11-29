@@ -422,26 +422,39 @@ else
 fi
 
 # --------------------------------------------------------------- test 10
-# The column of the hash holds the whole hash.  A prefix of a hash cannot
-# tell a file from another one, and the column says "sha256".
+# Every file of the pin table is named in the README table, and the table
+# holds no hash: a hash does not fit a narrow screen, and
+# "nvidia-firmware list --json" prints it.
 new_case
 if [ ! -f "${WORK}/table" ]; then
 	printf '# the table was not made; the check is skipped\n'
 else
-	bad=$(awk -F'|' '
-		/^\| Driver release/ { next }
-		/^\|---/ { next }
-		/^\|/ {
-			digest = $5
-			gsub(/[ \t]/, "", digest)
-			if (length(digest) != 64)
-				print $0
-		}' "${WORK}/table")
-	if [ -n "${bad}" ]; then
-		fail "the hash of the table: a row holds a hash that is not the" \
-		    "whole hash" "${bad}"
+	missing=
+	pinned=$(awk '!/^#/ && NF == 4 { print $2 }' \
+	    "${PORT}/files/versions.list" | sort -u)
+	for f in ${pinned}; do
+		grep -qF "\`${f}\`" "${WORK}/table" || missing="${missing} ${f}"
+	done
+	if [ -z "${pinned}" ]; then
+		fail "the pin table names no file" "${PORT}/files/versions.list"
+	elif grep -Eq '[0-9a-f]{64}' "${WORK}/table"; then
+		fail "the table of the README holds a hash" \
+		    "$(grep -E '[0-9a-f]{64}' "${WORK}/table")"
+	elif [ -n "${missing}" ]; then
+		fail "the table of the README lacks a file of the pin table" \
+		    "${missing}"
+	elif [ "$(sed -n 1p "${WORK}/table")" != \
+	    "| Family | Example cards | Firmware | Driver branches |" ]; then
+		fail "the table of the README has not the expected columns" \
+		    "$(sed -n 1p "${WORK}/table")"
+	elif awk -F'|' 'NR > 2 { for (i = 2; i <= 5; i++) {
+	        c = $i; gsub(/[ \t]/, "", c); if (c == "") bad = 1 }
+	        if ($5 !~ /[0-9]/) bad = 1 }
+	    END { exit bad ? 0 : 1 }' "${WORK}/table"; then
+		fail "the table of the README has an empty cell or a family" \
+		    "without a driver branch" "$(cat "${WORK}/table")"
 	else
-		ok "every hash of the table is the whole hash"
+		ok "the table names every pinned file and holds no hash"
 	fi
 fi
 
@@ -797,6 +810,57 @@ if [ -n "${missing}" ]; then
 	fail "README: the README does not say" "${missing}"
 else
 	ok "the README tells the exit statuses and how to keep the images"
+fi
+
+# --------------------------------------------------------------- test 23
+# The generator does not depend on the order of the pin table: a file that
+# every branch ships has no "only" note, whatever the order of the rows,
+# and a file of one branch says so.
+new_case
+mkdir -p "${WORK}/fx"
+cat > "${WORK}/fx/pins" <<'EOF'
+620.1.0 y.bin 1 aa
+580.1.0 x.bin 1 aa
+620.1.0 x.bin 1 aa
+EOF
+cat > "${WORK}/fx/fam" <<'EOF'
+images 620.1.0 F y.bin x.bin
+images 580.1.0 F x.bin
+EOF
+fx=$(python3 -I "${ROOT}/tests/gen-supported-table.py" \
+    "${WORK}/fx/pins" "${WORK}/fx/fam" 2>&1)
+want='| `F` | - | `x.bin`, `y.bin` (620 only) | 580, 620 |'
+printf '%s\n%s\n%s\n' '620.1.0 x.bin 1 aa' '580.1.0 x.bin 1 aa' \
+    '620.1.0 y.bin 1 aa' > "${WORK}/fx/pins2"
+fx2=$(python3 -I "${ROOT}/tests/gen-supported-table.py" \
+    "${WORK}/fx/pins2" "${WORK}/fx/fam" 2>&1)
+if [ "${fx}" = "${fx2}" ] && printf '%s\n' "${fx}" | grep -qxF "${want}"; then
+	ok "the table does not depend on the order of the pin table"
+else
+	fail "the generator labels a file by the order of the rows" "${fx}"
+fi
+
+# --------------------------------------------------------------- test 24
+# The README follows the README template: one title, then the sections
+# Supported Cards, Install, Example Use, Details, Uninstall and Licence,
+# in that order and no other "##" section, and the fine print comes last.
+# The rules of the template are kept here, so that a clean clone checks
+# them without any other repository.
+new_case
+got=$(awk '/^```/ { code = !code } !code && /^## / { sub(/^## /, ""); printf "%s|", $0 }' "${ROOT}/README.md")
+want='Supported Cards|Install|Example Use|Details|Uninstall|Licence|'
+titles=$(awk '/^```/ { c = !c } !c && /^# / { n++ } END { print n + 0 }' "${ROOT}/README.md")
+last=$(awk 'NF { l = $0 } END { print l }' "${ROOT}/README.md")
+if [ "${got}" != "${want}" ]; then
+	fail "the README sections are not those of the template" \
+	    "got: ${got}" "want: ${want}"
+elif [ "${titles}" -ne 1 ]; then
+	fail "the README has not exactly one title" "${titles}"
+else
+	case "${last}" in
+	"Prepared by REVYTECH, Inc."*) ok "the README follows the template" ;;
+	*) fail "the README does not end with the fine print" "${last}" ;;
+	esac
 fi
 
 printf '1..%d\n' "${CASE}"

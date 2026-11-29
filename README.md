@@ -1,15 +1,55 @@
 # nvidia-firmware
 
-The `nvidia-firmware` tool fetches the NVIDIA GSP firmware that the
-graphics adapters of a machine need and places it in
-`/boot/firmware/nvidia`.
+nvidia-firmware fetches the NVIDIA GSP firmware that the graphics adapters of
+a FreeBSD machine need and places it in `/boot/firmware/nvidia`.  The firmware
+is not in the package: it is fetched from NVIDIA, checked against the pin table
+of the package, and only then put in place.  A file that does not match is
+never placed, and nothing of it is left behind.
 
-The firmware is not in the package.  The tool fetches the file the
-adapters need from NVIDIA, checks its size and its hash against the pin
-table of the package, and only then puts it in place.  A file that does
-not match is never placed, and nothing of it is left behind.
+## Supported Cards
 
-## Installing
+Every file below is fetched from NVIDIA and checked against the pin table
+of the package before it is placed.  Sizes and hashes are in
+`nvidia-firmware list --json`.  The table is generated from the files of
+the package and checked against them; it is not written by hand.
+
+A driver branch is the major number of the NVIDIA driver release, for
+example 580 for 580.178.04.  `nvidia-firmware list` prints the releases the
+package pins.  "620 only" means that the file belongs to the newer branch and
+not to the older one.  `-` means that no card names are listed for the family;
+the families are explained below the table.
+
+<!-- BEGIN SUPPORTED FIRMWARE -->
+| Family | Example cards | Firmware | Driver branches |
+|---|---|---|---|
+| `AD10x` | RTX Ada, RTX 3050 A, RTX 40xx | `gsp_ga10x.bin`, `ucodes_ga10x.bin` (620 only) | 580, 620 |
+| `GA100` | - | `gsp_tu10x.bin`, `ucodes_tu10x.bin` (620 only) | 580, 620 |
+| `GA10x` | RTX 30xx, RTX A-series | `gsp_ga10x.bin`, `ucodes_ga10x.bin` (620 only) | 580, 620 |
+| `GB20x` | Blackwell, RTX PRO, RTX Spark, RTX 6000D, RTX 50xx | `gsp_ga10x.bin`, `ucodes_ga10x.bin` (620 only) | 580, 620 |
+| `GH100` | - | `gsp_ga10x.bin`, `ucodes_ga10x.bin` (620 only) | 580, 620 |
+| `TU10x` | Quadro RTX, TITAN RTX, RTX 20xx, GTX 16xx | `gsp_tu10x.bin`, `ucodes_tu10x.bin` (620 only) | 580, 620 |
+<!-- END SUPPORTED FIRMWARE -->
+
+### The GPU families
+
+The table names the families of the chips the files serve.  These are the
+names NVIDIA gives them:
+
+| Family | What it is |
+|---|---|
+| `TU10x` | Turing: the RTX 20 series, the GTX 16 series, the TITAN RTX and the Quadro RTX cards |
+| `GA100` | The datacentre family: the A100, the A30 and the A800 |
+| `GA10x` | The consumer and workstation family: the RTX 30 series and the RTX A series |
+| `AD10x` | Ada: the RTX 40 series, the RTX 3050 A and the RTX Ada workstation cards |
+| `GH100` | Hopper: the H100, the H200, the H800 and the GH200 |
+| `GB20x` | Blackwell: the RTX 50 series, the RTX PRO Blackwell cards, the RTX Spark and the RTX 6000D |
+
+The file of a family is named after it: `gsp_tu10x.bin` is the file of the
+`TU10x` family, and `ucodes_ga10x.bin` holds the microcode of the `GA10x`
+family.  The driver of the native FreeBSD stack reaches the RTX 30 series
+and newer today.
+
+## Install
 
 With a package repository that carries the package:
 
@@ -41,29 +81,7 @@ The commands that change `/boot/firmware/nvidia` need the rights of root:
 run them as root or with `doas`.  A command that cannot take the lock of
 the tool says so.
 
-## Details
-
-`nvidia-firmware` is in `/usr/local/sbin`.
-
-| Command | What it does |
-|---|---|
-| `nvidia-firmware detect` | places the files the adapters of the machine need and takes the ones that are not needed away |
-| `nvidia-firmware fetch` | places the files the adapters of the machine need and takes nothing away |
-| `nvidia-firmware list` | lists the files of the pin table and whether they are in place |
-| `nvidia-firmware list --supported` | lists the firmware the package supports |
-| `nvidia-firmware list --cards` | lists the adapters of the machine |
-| `nvidia-firmware status` | shows what is in `/boot/firmware/nvidia` |
-| `nvidia-firmware verify` | checks the files in `/boot/firmware/nvidia` against the pin table |
-| `nvidia-firmware install --all` | places every file of the driver version and marks them forced |
-| `nvidia-firmware remove FILE` | takes a file away |
-| `nvidia-firmware clean` | takes every file the tool placed away |
-| `nvidia-firmware --version` | prints the version of the package |
-
-Every command that changes something accepts `-n`, which prints what it
-would do and changes nothing.  The manual page of the tool tells more:
-`man nvidia-firmware`.
-
-### Example Use
+## Example Use
 
 `detect` prints the driver version it used, the number of adapters it
 found, and every file it placed or took away:
@@ -119,6 +137,28 @@ The tool removes the files it placed that no adapter of the machine
 needs.  To keep them, run `detect --no-delete` or set
 `nvidia_firmware_no_delete="YES"` in `/etc/rc.conf`.
 
+## Details
+
+`nvidia-firmware` is in `/usr/local/sbin`.
+
+| Command | What it does |
+|---|---|
+| `nvidia-firmware detect` | places the files the adapters of the machine need and takes the ones that are not needed away |
+| `nvidia-firmware fetch` | places the files the adapters of the machine need and takes nothing away |
+| `nvidia-firmware list` | lists the files of the pin table and whether they are in place |
+| `nvidia-firmware list --supported` | lists the firmware the package supports |
+| `nvidia-firmware list --cards` | lists the adapters of the machine |
+| `nvidia-firmware status` | shows what is in `/boot/firmware/nvidia` |
+| `nvidia-firmware verify` | checks the files in `/boot/firmware/nvidia` against the pin table |
+| `nvidia-firmware install --all` | places every file of the driver version and marks them forced |
+| `nvidia-firmware remove FILE` | takes a file away |
+| `nvidia-firmware clean` | takes every file the tool placed away |
+| `nvidia-firmware --version` | prints the version of the package |
+
+Every command that changes something accepts `-n`, which prints what it
+would do and changes nothing.  The manual page of the tool tells more:
+`man nvidia-firmware`.
+
 ### When the machine has no network
 
 The tool takes the files from a directory of your own:
@@ -128,47 +168,7 @@ The tool takes the files from a directory of your own:
 The directory holds the files themselves, either flat or in a directory
 per driver version.
 
-## The firmware the package supports
-
-Every file of the list below is fetched from NVIDIA and is checked
-against the pin table of the package before it is placed.  The list
-names the driver release every file belongs to, its size and the chips
-it serves.  The hash of every file is in the pin table, and
-`nvidia-firmware list --json` prints it.
-
-The list is generated from the files of the package, and it is checked
-against them: the two are always the same, and the list is not written
-by hand.
-
-<!-- BEGIN SUPPORTED FIRMWARE -->
-- `gsp_tu10x.bin` of the driver release 580.178.04, 30483544 bytes: TU10x (Quadro RTX, TITAN RTX, RTX 20xx, GTX 16xx), GA100
-- `gsp_ga10x.bin` of the driver release 580.178.04, 75028464 bytes: GA10x (RTX 30xx, RTX A-series), AD10x (RTX Ada, RTX 3050 A, RTX 40xx), GH100, GB20x (Blackwell, RTX PRO, RTX Spark, RTX 6000D, RTX 50xx)
-- `gsp_tu10x.bin` of the driver release 620.73.04, 16700304 bytes: TU10x (Quadro RTX, TITAN RTX, RTX 20xx, GTX 16xx), GA100
-- `gsp_ga10x.bin` of the driver release 620.73.04, 18278552 bytes: GA10x (RTX 30xx, RTX A-series), AD10x (RTX Ada, RTX 3050 A, RTX 40xx), GH100, GB20x (Blackwell, RTX PRO, RTX Spark, RTX 6000D, RTX 50xx)
-- `ucodes_tu10x.bin` of the driver release 620.73.04, 12532480 bytes: TU10x (Quadro RTX, TITAN RTX, RTX 20xx, GTX 16xx), GA100
-- `ucodes_ga10x.bin` of the driver release 620.73.04, 56128512 bytes: GA10x (RTX 30xx, RTX A-series), AD10x (RTX Ada, RTX 3050 A, RTX 40xx), GH100, GB20x (Blackwell, RTX PRO, RTX Spark, RTX 6000D, RTX 50xx)
-<!-- END SUPPORTED FIRMWARE -->
-
-### The GPU families
-
-The table names the families of the chips the files serve.  These are the
-names NVIDIA gives them:
-
-| Family | What it is |
-|---|---|
-| `TU10x` | Turing: the RTX 20 series, the GTX 16 series, the TITAN RTX and the Quadro RTX cards |
-| `GA100` | The datacentre family: the A100, the A30 and the A800 |
-| `GA10x` | The consumer and workstation family: the RTX 30 series and the RTX A series |
-| `AD10x` | Ada: the RTX 40 series, the RTX 3050 A and the RTX Ada workstation cards |
-| `GH100` | Hopper: the H100, the H200, the H800 and the GH200 |
-| `GB20x` | Blackwell: the RTX 50 series, the RTX PRO Blackwell cards, the RTX Spark and the RTX 6000D |
-
-The file of a family is named after it: `gsp_tu10x.bin` is the file of the
-`TU10x` family, and `ucodes_ga10x.bin` holds the microcode of the `GA10x`
-family.  The driver of the native FreeBSD stack reaches the RTX 30 series
-and newer today.
-
-## Removing it
+## Uninstall
 
 The nvidia module has to be unloaded before the firmware can be taken
 away.  `kldstat -m nvidia` says whether the module is loaded.  When it
