@@ -43,14 +43,13 @@ words="application, library, tool, service, docs, config, data, skills, infra, f
 purpose=${REPO_PURPOSE:-}
 copy=${NF_REPO_PURPOSE:-}
 
-# Is the value one word of the list?
+# Is the value one word of the list?  The list is the one string above.
 is_word() {
-	case "$1" in
-	application | library | tool | service | docs | config | data | \
-	skills | infra | fork)
-		return 0
-		;;
-	esac
+	for _w in $(printf '%s' "${words}" | tr -d ','); do
+		if [ "$1" = "${_w}" ]; then
+			return 0
+		fi
+	done
 	return 1
 }
 
@@ -66,9 +65,15 @@ if [ -z "${copy}" ]; then
 	exit 1
 fi
 
-if ! is_word "${purpose}" || ! is_word "${copy}"; then
-	echo "purpose.sh: the purpose of the repository is not a word of the list:" \
+if ! is_word "${purpose}"; then
+	echo "purpose.sh: REPO_PURPOSE is not a word of the list:" \
 	    "set REPO_PURPOSE to one of: ${words}" >&2
+	exit 1
+fi
+
+if ! is_word "${copy}"; then
+	echo "purpose.sh: NF_REPO_PURPOSE is not a word of the list:" \
+	    "set NF_REPO_PURPOSE to one of: ${words}" >&2
 	exit 1
 fi
 

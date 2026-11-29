@@ -13,8 +13,8 @@
 # reads a port Makefile (bmake), GNU make (the lint of the root Makefile
 # runs under it), the compiler, the manual page linter the test suite
 # uses, the package manager, the ports tree that holds the framework, and
-# the port itself.  The firmware tarballs are optional: the build fetches
-# them when they are not in the dist directory.
+# the port itself, and fetch(1) and tar(1) of the base system, which the
+# tool runs when it fetches the firmware.
 #
 # Exit 0 when every required item is present, 1 when one of them is
 # missing, 2 on a usage error.  --json writes the machine-readable
@@ -229,19 +229,12 @@ check_command cc "" "the C compiler that builds the tool" true
 check_command mandoc "" "the linter of the manual page, the test suite uses it" true
 check_command python3 python3 "the program that makes the table of the firmware" true
 check_command pkg "" "the package manager of the ports tree" true
+check_command fetch "" "the program of the base system that fetches the release of the driver when the tool runs" true
+check_command tar "" "the program of the base system that reads the release of the driver when the tool runs" true
 
 # The places.
 check_path ports-tree "$ports_dir/Mk/bsd.port.mk" "the ports tree that holds the framework" true
 check_path port "$port_path/Makefile" "the port this tree wraps" true
-
-# The firmware tarballs.  They are fetched by the build when they are not
-# there, so they are not required.
-if [ -n "$dist_dir" ] && [ -f "$port_path/files/versions.list" ]; then
-	for version in `awk '/^[0-9]/ { print $1 }' "$port_path/files/versions.list" | sort -u`; do
-		check_path "firmware-$version" "$dist_dir/NVIDIA-FreeBSD-x86_64-$version.tar.xz" \
-		    "the firmware tarball of $version (fetched by the build when it is absent)" false
-	done
-fi
 
 if [ "$packages_only" = 1 ]; then
 	if [ -n "$packages" ]; then

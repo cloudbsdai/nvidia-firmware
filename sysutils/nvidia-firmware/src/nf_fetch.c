@@ -49,7 +49,13 @@
  * before anything of it is read.
  */
 #define	NF_RELEASE_MAX_BYTES	(1024LL * 1024LL * 1024LL)
-#define	NF_RELEASE_MAX_MEMBERS	256
+/*
+ * The release of the driver holds a few hundred members (402 in the
+ * release of 620.73.04: the driver, its libraries and the firmware); the
+ * bound leaves room for a release that grows and stops one that is made
+ * to exhaust the memory of the tool.
+ */
+#define	NF_RELEASE_MAX_MEMBERS	8192
 #define	NF_MEMBER_MAX_LEN	1024
 
 void
@@ -102,6 +108,20 @@ nf_fetch_rmdir(const char *dir)
 	if (dir == NULL || dir[0] == '\0')
 		return;
 	nf_fetch_rmtree(dir);
+}
+
+/*
+ * Set when the last call of nf_fetch_get() failed because the firmware
+ * could not be had at all (no fetch program, no network, the mirror does
+ * not hold it) and not because a file that was had is wrong.  The caller
+ * turns it into an exit status of its own.
+ */
+static int nf_fetch_is_unavailable;
+
+int
+nf_fetch_unavailable(void)
+{
+	return (nf_fetch_is_unavailable);
 }
 
 /*
@@ -205,6 +225,17 @@ nf_fetch_program(const char *name, char *out, size_t size)
 	size_t i;
 	int n;
 
+#ifdef NVIDIA_FIRMWARE_TESTING
+	{
+		/* The test build can hide a program: it is "not there". */
+		const char *hidden = getenv("NVIDIA_FIRMWARE_TEST_NO_PROGRAM");
+
+		if (hidden != NULL && strcmp(hidden, name) == 0) {
+			errno = ENOENT;
+			return (-1);
+		}
+	}
+#endif
 	for (i = 0; dirs[i] != NULL; i++) {
 		n = snprintf(out, size, "%s/%s", dirs[i], name);
 		if (n < 0 || (size_t)n >= size)
@@ -227,8 +258,9 @@ static int
 nf_fetch_download(const char *url, const char *out)
 {
 	char fetch[PATH_MAX];
-	char *argv[4];
+	char *argv[6];
 
+	nf_fetch_is_unavailable = 1;
 	if (nf_fetch_program("fetch", fetch, sizeof(fetch)) != 0) {
 		fprintf(stderr, "nvidia-firmware: there is no fetch program "
 		    "on this machine; the firmware cannot be fetched; use "
@@ -237,13 +269,34 @@ nf_fetch_download(const char *url, const char *out)
 	}
 	argv[0] = fetch;
 	argv[1] = (char *)"-q";
-	argv[2] = (char *)url;
-	argv[3] = NULL;
+	argv[2] = (char *)"-o";
+	argv[3] = (char *)"-";
+	argv[4] = (char *)url;
+	argv[5] = NULL;
 	if (nf_fetch_capture(argv, out, NF_RELEASE_MAX_BYTES) != 0) {
 		fprintf(stderr, "nvidia-firmware: cannot fetch %s\n", url);
 		return (-1);
 	}
+	nf_fetch_is_unavailable = 0;
 	return (0);
+}
+
+/*
+ * Where the releases are fetched from.  The test build can name another
+ * base (a file:// URL of the test) in NVIDIA_FIRMWARE_TEST_URLBASE; the
+ * installed program always uses the address of NVIDIA.
+ */
+static const char *
+nf_fetch_base(void)
+{
+#ifdef NVIDIA_FIRMWARE_TESTING
+	const char *test;
+
+	test = getenv("NVIDIA_FIRMWARE_TEST_URLBASE");
+	if (test != NULL && *test != '\0')
+		return (test);
+#endif
+	return (NF_MIRROR_BASE);
 }
 
 /* The name of the release of a driver version. */
@@ -356,6 +409,7 @@ nf_fetch_members(struct nf_fetch_ctx *ctx, const char *version)
 
 	nf_fetch_release_dir(version, release, sizeof(release));
 	if (nf_fetch_program("tar", tar, sizeof(tar)) != 0) {
+		nf_fetch_is_unavailable = 1;
 		fprintf(stderr, "nvidia-firmware: there is no tar program on "
 		    "this machine; the release cannot be unpacked\n");
 		return (-1);
@@ -482,6 +536,7 @@ nf_fetch_release(struct nf_fetch_ctx *ctx, const char *mirror,
 
 		snprintf(path, sizeof(path), "%s/%s", mirror, release);
 		if (!nf_regular_file(path)) {
+			nf_fetch_is_unavailable = 1;
 			nf_fetch_ctx_free(ctx);
 			return (-1);
 		}
@@ -493,7 +548,7 @@ nf_fetch_release(struct nf_fetch_ctx *ctx, const char *mirror,
 			return (-1);
 		}
 	} else {
-		snprintf(url, sizeof(url), "%s/%s/%s", NF_MIRROR_BASE, version,
+		snprintf(url, sizeof(url), "%s/%s/%s", nf_fetch_base(), version,
 		    release);
 		if (nf_fetch_download(url, ctx->tarball) != 0) {
 			nf_fetch_ctx_free(ctx);
@@ -747,6 +802,7 @@ nf_fetch_get(struct nf_fetch *fetch, const char *mirror, const char *version,
 	size_t i;
 	int error = 0;
 
+	nf_fetch_is_unavailable = 0;
 	memset(&ctx, 0, sizeof(ctx));
 	nf_strlist_init(&ctx.members);
 	for (i = 0; i < images->n; i++) {

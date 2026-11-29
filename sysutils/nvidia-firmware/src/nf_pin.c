@@ -33,29 +33,39 @@
 
 #include "nf_pin.h"
 
-/* Is this a driver version?  A version is a number with dots in it, such
- * as 580.178.04.  A name with another shape is not a version. */
+/*
+ * Is this a driver version?  A version is groups of digits with one dot
+ * between two groups, such as 580.178.04: no dot at either end, no two
+ * dots in a row, and a length that the program can hold.  A version that
+ * is longer than NF_VERSION_LEN would be cut when the program stores it,
+ * and the image would be stored under a version the table does not name.
+ */
 static int
 nf_pin_is_version(const char *name)
 {
 	size_t i;
-	int digits = 0;
 
 	if (name == NULL || *name == '\0')
 		return (0);
+	if (strlen(name) >= NF_VERSION_LEN)
+		return (0);
 	for (i = 0; name[i] != '\0'; i++) {
-		if (name[i] >= '0' && name[i] <= '9') {
-			digits++;
+		if (name[i] >= '0' && name[i] <= '9')
 			continue;
-		}
-		if (name[i] == '.')
+		if (name[i] == '.' && i > 0 && name[i - 1] != '.' &&
+		    name[i + 1] != '\0')
 			continue;
 		return (0);
 	}
-	return (digits > 0);
+	return (1);
 }
 
-/* Is this a hash?  Sixty-four hexadecimal digits. */
+/*
+ * Is this a hash?  Sixty-four lower-case hexadecimal digits: the hash the
+ * program computes is lower case and the two are compared as text, so a
+ * pin in upper case could never match and the firmware would never be
+ * placed.
+ */
 static int
 nf_pin_is_sha(const char *sha)
 {
@@ -66,8 +76,7 @@ nf_pin_is_sha(const char *sha)
 	for (i = 0; i < NF_SHA256_LEN - 1; i++) {
 		char c = sha[i];
 
-		if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
-		    (c >= 'A' && c <= 'F'))
+		if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))
 			continue;
 		return (0);
 	}
@@ -257,35 +266,9 @@ nf_pin_has_version(const struct nf_pin *pin, const char *version)
 }
 
 const char *
-nf_pin_version(const struct nf_pin *pin, size_t i)
-{
-	if (i >= pin->nversions)
-		return (NULL);
-	return (pin->versions[i]);
-}
-
-const char *
 nf_pin_newest(const struct nf_pin *pin)
 {
 	if (pin->nversions == 0)
 		return (NULL);
 	return (pin->versions[pin->nversions - 1]);
-}
-
-int
-nf_pin_images(const struct nf_pin *pin, const char *version,
-    struct nf_strlist *images)
-{
-	size_t i;
-
-	nf_strlist_init(images);
-	for (i = 0; i < pin->nimages; i++) {
-		if (strcmp(pin->images[i].version, version) != 0)
-			continue;
-		if (nf_strlist_add(images, pin->images[i].name) != 0) {
-			nf_strlist_free(images);
-			return (-1);
-		}
-	}
-	return (0);
 }

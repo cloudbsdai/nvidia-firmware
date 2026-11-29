@@ -64,14 +64,7 @@ const struct nf_image	*nf_pin_image(const struct nf_pin *, const char *,
 /* 1 when the table names the version, 0 when it does not. */
 int		nf_pin_has_version(const struct nf_pin *, const char *);
 
-/* The version at the place, or NULL when the place is past the end. */
-const char	*nf_pin_version(const struct nf_pin *, size_t);
-
 /* The newest version of the table, or NULL when the table is empty. */
 const char	*nf_pin_newest(const struct nf_pin *);
-
-/* The images of a version, in the order of the table. */
-int		nf_pin_images(const struct nf_pin *, const char *,
-		    struct nf_strlist *);
 
 #endif /* NF_PIN_H */

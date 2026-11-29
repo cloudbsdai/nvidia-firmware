@@ -47,7 +47,7 @@ PATHS_DATA=	nf_paths.h
 # compiled with it.
 FAMILIES_OBJS=	${SRCS:S/.c$/.o/} ${SRCS:S/.c$/.pieo/}
 
-CLEANFILES+=	${FAMILIES_DATA} ${PATHS_DATA} ${VERSION_DATA}
+CLEANFILES+=	${FAMILIES_DATA} ${PATHS_DATA} ${VERSION_DATA} ${NF_STAMP}
 
 CFLAGS+=	-Wall -Wextra -Werror
 NF_DATA_DIR?=	${PREFIX}/share/nvidia-firmware
@@ -80,12 +80,28 @@ LDADD=		-lxo -lmd
 # version pin and the state of the kernel module.  The installed program
 # ignores them.
 TESTPROG=	nvidia-firmware-test
+NF_STAMP=	.nf-values
 TESTCFLAGS=	${CFLAGS} -DNVIDIA_FIRMWARE_TESTING
 
 all: ${PROG}
 
 ${FAMILIES_DATA}: ${FAMILIES} ${.CURDIR}/embed-families.sh
 	${SH} ${.CURDIR}/embed-families.sh ${FAMILIES} ${FAMILIES_DATA}
+
+# The path and the version are values of the caller, and a second build
+# with other values in the same directory has to carry the new ones.  The
+# generators run first of all, before make looks at the times of the files
+# (.BEGIN), and write the header only when its text changes: the objects
+# are made again only when a value did change, and a header that is newer
+# than the program makes the program old.  The rules below stay so that a
+# header that is not there is made.
+# The products of an earlier build with other values are taken away
+# first: nf-stale.sh compares the values with the stamp of that build.
+.BEGIN:
+	@${SH} ${.CURDIR}/nf-stale.sh ${NF_STAMP} ${PROG} ${TESTPROG} \
+	    ${SRCS:S/.c$/.o/} ${SRCS:S/.c$/.pieo/}
+	@${SH} ${.CURDIR}/embed-paths.sh ${PATHS_DATA}
+	@${SH} ${.CURDIR}/embed-version.sh ${VERSION_DATA}
 
 ${PATHS_DATA}: ${.CURDIR}/embed-paths.sh
 	${SH} ${.CURDIR}/embed-paths.sh ${PATHS_DATA}

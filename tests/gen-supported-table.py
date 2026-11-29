@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Print the table of the firmware that the package supports.
+"""Print the list of the firmware that the package supports.
 
 The table is made of two files of the port: the pin table, which says
 which file belongs to which driver version and how big it is and what
 its hash is, and the table of the chip families, which says which file
 each family needs for each driver version.
 
-Every file of the pin table is one row of the table.  The families the
+Every file of the pin table is one line of the list.  The families the
 file serves are the families whose files are that file, and the lines of
 products of a family are the lines of the rules that name the family.
 
@@ -99,12 +99,13 @@ def main():
             print(family)
         return 0
 
-    print('| Driver release | File | Size (bytes) | sha256 | GPU families |')
-    print('|---|---|---|---|---|')
-    for version, name, size, sha in rows:
+    # A list and not a table: a table with a column of sixty-four hash
+    # digits does not fit a narrow screen.  The hash of every file is in
+    # the pin table and in the output of "nvidia-firmware list".
+    for version, name, size, _sha in rows:
         serves = families_of(images, series, version, name)
-        print('| %s | %s | %s | %s | %s |' %
-              (version, name, size, sha, serves))
+        print('- `%s` of the driver release %s, %s bytes: %s' %
+              (name, version, size, serves))
     return 0
 
 

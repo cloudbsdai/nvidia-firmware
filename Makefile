@@ -61,6 +61,12 @@
 # print, and a caller that sets one of the two names on the command line
 # cannot make the check see a word that the recipes do not print.
 #
+# The two copies can name two different words (bmake keeps the value of
+# the file in REPO_PURPOSE and the value of the command line in the
+# copy).  Both are checked, and the preflight is handed the value that
+# the recipes print, so that "make purpose" and "make preflight" always
+# say the same word.
+#
 # The purpose is the one value that is written into the text of a recipe,
 # and the contract asks for it by name: the commit hook reads the text of
 # the help and the purpose recipes and wants "purpose: $(REPO_PURPOSE)"
@@ -193,11 +199,11 @@ purpose-check:
 # status array, the items, and the purpose.
 preflight: purpose-check
 	@if [ "$$NF_JSON" = 1 ]; then \
-		sh preflight.sh --json --purpose "$$NF_REPO_PURPOSE" \
+		sh preflight.sh --json --purpose "$(REPO_PURPOSE)" \
 		    --ports-dir "$$NF_PORTSDIR" --port-dir "$$NF_PORTDIR" \
 		    --dist-dir "$$NF_DISTDIR"; \
 	else \
-		sh preflight.sh --purpose "$$NF_REPO_PURPOSE" \
+		sh preflight.sh --purpose "$(REPO_PURPOSE)" \
 		    --ports-dir "$$NF_PORTSDIR" --port-dir "$$NF_PORTDIR" \
 		    --dist-dir "$$NF_DISTDIR"; \
 	fi
@@ -206,7 +212,7 @@ preflight: purpose-check
 # prerequisites are installed with the package manager of the OS; the
 # question comes first unless the YES switch is set.
 deps install-deps: purpose-check
-	@if sh preflight.sh --purpose "$$NF_REPO_PURPOSE" \
+	@if sh preflight.sh --purpose "$(REPO_PURPOSE)" \
 	    --ports-dir "$$NF_PORTSDIR" --port-dir "$$NF_PORTDIR" \
 	    --dist-dir "$$NF_DISTDIR" >/dev/null 2>&1; then \
 		printf '%s\n' "install-deps: every prerequisite is present"; \
@@ -216,7 +222,7 @@ deps install-deps: purpose-check
 	    --port-dir "$$NF_PORTDIR" --dist-dir "$$NF_DISTDIR" || true`; \
 	if [ -z "$$pkgs" ]; then \
 		printf '%s\n' "install-deps: something is missing that no package provides:"; \
-		sh preflight.sh --purpose "$$NF_REPO_PURPOSE" \
+		sh preflight.sh --purpose "$(REPO_PURPOSE)" \
 		    --ports-dir "$$NF_PORTSDIR" --port-dir "$$NF_PORTDIR" \
 		    --dist-dir "$$NF_DISTDIR"; \
 		exit 1; \

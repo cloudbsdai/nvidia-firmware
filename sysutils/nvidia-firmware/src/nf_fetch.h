@@ -93,4 +93,12 @@ int		nf_fetch_get(struct nf_fetch *, const char *mirror,
 		    const char *version, const struct nf_pin *,
 		    const struct nf_strlist *, const char *);
 
+/*
+ * Did the last nf_fetch_get() fail because the firmware could not be had
+ * (no fetch program, no network, a mirror that does not hold it)?  A file
+ * that was had and does not match the pin table is not that case: it is
+ * a failure of integrity.
+ */
+int		nf_fetch_unavailable(void);
+
 #endif /* NF_FETCH_H */

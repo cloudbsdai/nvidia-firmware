@@ -16,3 +16,4 @@ sysutils/*/work/
 # The names of the machines of the project.  They are ours and are not of
 # the reader: the file is not in the repository.
 tests/internal-names.local
+sysutils/nvidia-firmware/src/.nf-values

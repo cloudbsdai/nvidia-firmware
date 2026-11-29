@@ -509,6 +509,110 @@ else
 		ok "the build writes the version of the package into the header"
 	fi
 fi
+# ---------------------------------------------------------------- hold 1
+# The preflight names fetch(1) and tar(1), which the tool runs when it
+# fetches the firmware, and no longer says that the build fetches the
+# firmware: the build fetches nothing.
+new_case
+out=$(sh "${ROOT}/preflight.sh" --purpose tool 2>&1)
+case "${out}" in
+*"fetch ("*"tar ("*) ;;
+*)
+	fail "preflight: fetch and tar are not checked" "${out}"
+	out=
+	;;
+esac
+case "${out}" in
+*"fetched by the build"*|*"firmware tarball"*)
+	fail "preflight: the output still says that the build fetches" \
+	    "${out}"
+	;;
+*)
+	if [ -n "${out}" ]; then
+		ok "the preflight checks fetch and tar and does not say that the build fetches"
+	fi
+	;;
+esac
+
+# A host without fetch and tar: both are missing, and the preflight fails.
+new_case
+bin=${WORK}/pathbin
+mkdir -p "${bin}"
+for f in /bin/* /usr/bin/* /usr/local/bin/*; do
+	case "${f##*/}" in
+	fetch|tar) continue ;;
+	esac
+	ln -sf "${f}" "${bin}/${f##*/}" 2>/dev/null
+done
+out=$(env PATH="${bin}" /bin/sh "${ROOT}/preflight.sh" --purpose tool 2>&1)
+rc=$?
+case "${out}" in
+*"miss  fetch"*"miss  tar"*)
+	if [ ${rc} -eq 0 ]; then
+		fail "preflight: a host without fetch and tar passed" "${out}"
+	else
+		ok "a host without fetch and tar fails the preflight and names both"
+	fi
+	;;
+*)
+	fail "preflight: the missing fetch and tar are not named" \
+	    "exit ${rc}" "${out}"
+	;;
+esac
+
+# ---------------------------------------------------------------- hold 2
+# The purpose: the list of the words is written once, and the message
+# names the variable that is wrong.
+new_case
+count=$(grep -v '^[[:space:]]*#' "${ROOT}/purpose.sh" | grep -c 'application')
+if [ "${count}" -ne 1 ]; then
+	fail "purpose: the list of the purposes is written ${count} times"
+else
+	out=$(REPO_PURPOSE=tool NF_REPO_PURPOSE=bad sh "${ROOT}/purpose.sh" 2>&1)
+	rc=$?
+	out2=$(REPO_PURPOSE=bad NF_REPO_PURPOSE=tool sh "${ROOT}/purpose.sh" 2>&1)
+	rc2=$?
+	out3=$(REPO_PURPOSE=tool NF_REPO_PURPOSE= sh "${ROOT}/purpose.sh" 2>&1)
+	rc3=$?
+	out4=$(env -u REPO_PURPOSE NF_REPO_PURPOSE=tool sh "${ROOT}/purpose.sh" 2>&1)
+	rc4=$?
+	case "${out}|${out2}|${out3}|${out4}" in
+	*"NF_REPO_PURPOSE is not a word"*"REPO_PURPOSE is not a word"*"copy of the purpose is not set"*"purpose of the repository is not set"*)
+		if [ ${rc} -eq 0 ] || [ ${rc2} -eq 0 ] || [ ${rc3} -eq 0 ] || \
+		    [ ${rc4} -eq 0 ]; then
+			fail "purpose: a bad or missing purpose was accepted"
+		else
+			ok "the list of the purposes is written once and the message names the wrong variable"
+		fi
+		;;
+	*)
+		fail "purpose: the message does not name the wrong variable" \
+		    "${out}" "${out2}" "${out3}" "${out4}"
+		;;
+	esac
+fi
+
+# The preflight is handed the purpose that "make purpose" prints, whatever
+# the make: a caller that sets REPO_PURPOSE on the command line gets that
+# word in both.
+new_case
+bad=
+for m in gmake bmake; do
+	command -v "${m}" >/dev/null 2>&1 || continue
+	printed=$(cd "${ROOT}" && env -u MAKEFLAGS -u MAKELEVEL "${m}" purpose \
+	    REPO_PURPOSE=library 2>&1)
+	given=$(cd "${ROOT}" && env -u MAKEFLAGS -u MAKELEVEL "${m}" preflight \
+	    REPO_PURPOSE=library 2>&1 | sed -n 's/^preflight: purpose=\([a-z]*\) .*/\1/p')
+	if [ "${printed}" != library ] || [ "${given}" != library ]; then
+		bad="${bad} ${m}: printed '${printed}', preflight got '${given}'"
+	fi
+done
+if [ -n "${bad}" ]; then
+	fail "purpose: the preflight is not handed the printed purpose" "${bad}"
+else
+	ok "the preflight is handed the purpose that make purpose prints"
+fi
+
 printf '1..%d\n' "${CASE}"
 printf '# passed %d, failed %d\n' "${PASS}" "${FAIL}"
 [ "${FAIL}" -eq 0 ] || exit 1

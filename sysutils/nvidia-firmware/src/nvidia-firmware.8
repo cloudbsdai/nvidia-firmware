@@ -174,6 +174,8 @@ else is told: the list works when the boot directory cannot be read.
 Without it the list also says whether the file is placed in
 .Pa /boot/firmware/nvidia
 and for which adapter.
+The text lists the first twelve characters of the hash; the JSON holds all
+of it.
 .Pp
 With
 .Fl -cards
@@ -229,13 +231,21 @@ The command refuses to run while the nvidia kernel module is loaded.
 Every command that changes something accepts
 .Fl n ,
 which prints what the command would do and changes nothing.
+A dry run takes no lock and creates no file.
+.Pp
+Every option belongs to the commands named in the synopsis.
+A command refuses an option it does not take and a word it does not
+take, and changes nothing: the word
+.Ql keep-versions
+is not the option
+.Fl -keep-versions .
 .Pp
 Every command that changes the boot directory takes the lock of the
 program, the file
 .Pa /var/run/nvidia-firmware.lock ,
 and reads the state of the module under it.
 The check and the change are one thing then, and a run that finds the
-lock taken changes nothing and says so.
+lock taken by another run changes nothing and says that the lock is held.
 The lock is in a directory that only root may write in: the commands that
 change the boot directory have to run as root or with
 .Cm doas .
@@ -345,8 +355,18 @@ setting.
 The command did what it was asked to do.
 .It 1
 The command failed.
+A file that does not match the pin table is a failure of this kind.
 .It 2
-The command was used wrongly.
+The command was used wrongly: an option the command does not take, a
+word it does not take, or a missing argument.
+.It 3
+The firmware could not be had: the machine has no network, there is no
+.Xr fetch 1
+program, or the directory given with
+.Fl -from
+does not hold the file.
+The package installation takes this status as a reason to go on without
+the firmware and any other failure of the fetch as a reason to fail.
 .El
 .Sh EXAMPLES
 Place the firmware the adapters of the machine need:

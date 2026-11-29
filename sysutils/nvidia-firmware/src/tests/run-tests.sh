@@ -18,6 +18,8 @@
 set -u
 
 BIN=${1:-./nvidia-firmware-test}
+# The tests run the tool from other directories: the path is absolute.
+BIN=$(cd "$(dirname "${BIN}")" && pwd)/$(basename "${BIN}")
 SRCDIR=$(dirname "$0")/..
 FAMILIES=${SRCDIR}/nvidia-firmware.families
 MANPAGE=${SRCDIR}/nvidia-firmware.8
@@ -130,8 +132,10 @@ run_tool() {
 	    NVIDIA_FIRMWARE_TEST_PCI="${PCIFILE}" \
 	    NVIDIA_FIRMWARE_TEST_KLD="${NVIDIA_FIRMWARE_TEST_KLD:-not}" \
 	    NVIDIA_FIRMWARE_TEST_PIN="${NVIDIA_FIRMWARE_TEST_PIN:-}" \
-	    NVIDIA_FIRMWARE_TEST_LOCK="${WORK}/nvidia-firmware.lock" \
+	    NVIDIA_FIRMWARE_TEST_LOCK="${NF_TEST_LOCK:-${WORK}/nvidia-firmware.lock}" \
 	    NVIDIA_FIRMWARE_MIRROR="${MIRROR}" \
+	    NVIDIA_FIRMWARE_TEST_URLBASE="${NVIDIA_FIRMWARE_TEST_URLBASE:-}" \
+	    NVIDIA_FIRMWARE_TEST_NO_PROGRAM="${NVIDIA_FIRMWARE_TEST_NO_PROGRAM:-}" \
 	    "${BIN}" "$@"
 }
 
@@ -792,7 +796,7 @@ test_module_guard() {
 	new_root
 	printf '0x2204\n' > "${PCIFILE}"
 	run_tool detect >/dev/null 2>&1
-	before=$(ls -1 "${BOOT}")
+	before=$(boot_state)
 	for state in loaded unknown; do
 		out=$(NVIDIA_FIRMWARE_TEST_KLD=${state} run_tool detect 2>&1)
 		rc=$?
@@ -810,7 +814,7 @@ test_module_guard() {
 			return
 		fi
 	done
-	after=$(ls -1 "${BOOT}")
+	after=$(boot_state)
 	if [ "${before}" != "${after}" ]; then
 		fail "module guard: the boot directory changed" "${before}" "${after}"
 		return
@@ -843,10 +847,10 @@ test_fetch_while_module_loaded() {
 	fi
 	# The detect still refuses while the module is loaded, and it
 	# changes nothing.
-	before=$(ls -1 "${BOOT}")
+	before=$(boot_state)
 	out=$(NVIDIA_FIRMWARE_TEST_KLD=loaded run_tool detect 2>&1)
 	rc=$?
-	after=$(ls -1 "${BOOT}")
+	after=$(boot_state)
 	if [ ${rc} -eq 0 ]; then
 		fail "fetch loaded: the detect did not fail while the module is loaded" \
 		    "${out}"
@@ -1001,7 +1005,7 @@ test_pkg_install() {
 	cat > "${ROOT}/prefix/sbin/nvidia-firmware" <<-'STUB'
 	#!/bin/sh
 	echo "stub: the fetch failed" >&2
-	exit 1
+	exit 3
 	STUB
 	chmod +x "${ROOT}/prefix/sbin/nvidia-firmware"
 	out=$(PREFIX="${ROOT}/prefix" sh "${PKGINSTALL}" nvidia-firmware \
@@ -1844,6 +1848,7 @@ test_remove_failure() {
 # The package holds the tool, the pin table and the table of the
 # families, and no firmware at all.  The rule of devd is there as well.
 test_package_layout() {
+	new_case
 	PORT=${SRCDIR}/..
 	MAKEFILE=${PORT}/Makefile
 	PLIST=${PORT}/pkg-plist
@@ -2133,9 +2138,17 @@ time.sleep(60)
 		return
 	fi
 	case "${out}" in
-	*lock*) ;;
+	*"another run"*"holds the lock"*) ;;
 	*)
-		fail "lock: the reason is not told" "${out}"
+		fail "lock: the message does not say that another run holds" \
+		    "the lock" "${out}"
+		return
+		;;
+	esac
+	case "${out}" in
+	*"only root"*)
+		fail "lock: a held lock is reported as a problem of rights" \
+		    "${out}"
 		return
 		;;
 	esac
@@ -3013,6 +3026,775 @@ sys.exit(0 if "gsp_ga10x.bin" in would and not failed else 1)
 rm -rf "${WORK}"
 mkdir -p "${WORK}"
 
+
+# ================================================== the HOLD fixes of #2479
+
+# The state of the boot directory: the names and the hashes of the files.
+# A file that changed without changing its name is a changed state.
+boot_state() {
+	(cd "${BOOT}" 2>/dev/null && find . -type f | sort | while read -r f; do
+		printf '%s %s\n' "$f" "$(sha256_of "$f")"
+	done)
+}
+
+# A release of the driver 620.73.04 as the site serves it, under the
+# directory $1: the URL is BASE/VERSION/RELEASE.tar.xz.
+make_www() {
+	_release=NVIDIA-FreeBSD-x86_64-620.73.04
+	rm -rf "${WORK}/www-src"
+	mkdir -p "${WORK}/www-src/${_release}/firmware" "$1/620.73.04"
+	for _i in gsp_ga10x ucodes_ga10x; do
+		cp "${MIRROR}/620.73.04/${_i}.bin" \
+		    "${WORK}/www-src/${_release}/firmware/${_i}.bin"
+	done
+	(cd "${WORK}/www-src" && tar -cJf \
+	    "$1/620.73.04/${_release}.tar.xz" "${_release}")
+}
+
+# Run the tool with no mirror, from an empty working directory, with the
+# releases at the URL base $1.  The rest is the command line.
+run_download() {
+	_base=$1
+	shift
+	mkdir -p "${ROOT}/cwd"
+	(cd "${ROOT}/cwd" && MIRROR= && \
+	    NVIDIA_FIRMWARE_TEST_URLBASE="${_base}" && run_tool "$@")
+}
+
+# ---------------------------------------------------------------- hold 1
+# The download path: fetch(1) writes to standard output with "-o -" and
+# nothing is left in the working directory of whoever ran the tool.
+test_download_path() {
+	new_root
+	printf '0x2204\n' > "${PCIFILE}"
+	make_www "${ROOT}/www"
+	out=$(run_download "file://${ROOT}/www" fetch 2>&1)
+	rc=$?
+	if [ ${rc} -ne 0 ]; then
+		fail "download: the fetch failed" "exit ${rc}" "${out}"
+		return
+	fi
+	for i in gsp_ga10x.bin ucodes_ga10x.bin; do
+		if [ "$(sha256_of "${BOOT}/${i}" 2>/dev/null)" != \
+		    "$(sha256_of "${MIRROR}/620.73.04/${i}")" ]; then
+			fail "download: ${i} was not placed as it is pinned" \
+			    "${out}"
+			return
+		fi
+	done
+	left=$(ls -A "${ROOT}/cwd")
+	if [ -n "${left}" ]; then
+		fail "download: the working directory is not empty" "${left}"
+		return
+	fi
+	ok "the release is downloaded to the tool and nothing is left in the working directory"
+}
+
+# ---------------------------------------------------------------- hold 2
+# A release that cannot be had is the status 3; a file that does not match
+# the pin table is the status 1.  The package installation tells them
+# apart by the status.
+test_exit_status_of_fetch() {
+	new_root
+	printf '0x2204\n' > "${PCIFILE}"
+	out=$(run_download "file://${ROOT}/nowhere" fetch 2>&1)
+	rc=$?
+	if [ ${rc} -ne 3 ]; then
+		fail "status: a release that cannot be fetched is not 3" \
+		    "exit ${rc}" "${out}"
+		return
+	fi
+	case "${out}" in
+	*"cannot fetch"*) ;;
+	*)
+		fail "status: the failed download is not named" "${out}"
+		return
+		;;
+	esac
+	if [ -n "$(ls -A "${ROOT}/cwd")" ] || exists "${BOOT}/gsp_ga10x.bin"; then
+		fail "status: a failed download left something behind"
+		return
+	fi
+	# A mirror that does not hold the file: the same status.
+	mkdir -p "${ROOT}/empty-mirror"
+	out=$(MIRROR="${ROOT}/empty-mirror" run_tool fetch 2>&1)
+	rc=$?
+	if [ ${rc} -ne 3 ]; then
+		fail "status: a mirror without the file is not 3" "exit ${rc}" \
+		    "${out}"
+		return
+	fi
+	# A file that is not the pinned one: the status 1.
+	printf 'tampered\n' > "${MIRROR}/620.73.04/gsp_ga10x.bin"
+	out=$(run_tool fetch 2>&1)
+	rc=$?
+	if [ ${rc} -ne 1 ]; then
+		fail "status: a file that does not match is not 1" \
+		    "exit ${rc}" "${out}"
+		return
+	fi
+	ok "a release that cannot be had is status 3 and a wrong file is status 1"
+}
+
+# ---------------------------------------------------------------- hold 3
+# The base programs the fetch needs: a machine without them cannot get
+# the firmware, which is the status 3 and a message that names the program.
+test_no_fetch_program() {
+	new_root
+	printf '0x2204\n' > "${PCIFILE}"
+	make_www "${ROOT}/www"
+	out=$(NVIDIA_FIRMWARE_TEST_NO_PROGRAM=fetch run_download \
+	    "file://${ROOT}/www" fetch 2>&1)
+	rc=$?
+	if [ ${rc} -ne 3 ]; then
+		fail "no fetch: the status is ${rc}, not 3" "${out}"
+		return
+	fi
+	case "${out}" in
+	*"no fetch program"*) ;;
+	*)
+		fail "no fetch: the program is not named" "${out}"
+		return
+		;;
+	esac
+	mkdir -p "${ROOT}/release-mirror"
+	cp "${ROOT}/www/620.73.04/"*.tar.xz "${ROOT}/release-mirror/"
+	out=$(NVIDIA_FIRMWARE_TEST_NO_PROGRAM=tar MIRROR="${ROOT}/release-mirror" \
+	    run_tool fetch 2>&1)
+	rc=$?
+	if [ ${rc} -ne 3 ]; then
+		fail "no tar: the status is ${rc}, not 3" "${out}"
+		return
+	fi
+	case "${out}" in
+	*"no tar program"*) ;;
+	*)
+		fail "no tar: the program is not named" "${out}"
+		return
+		;;
+	esac
+	if exists "${BOOT}/gsp_ga10x.bin"; then
+		fail "no tar: a file was placed anyway"
+		return
+	fi
+	ok "a machine without fetch or tar is told which program is missing"
+}
+
+# ---------------------------------------------------------------- hold 4
+# The package installation: no network may install the package, a file
+# that does not match the pin table may not.
+pkg_install_with_status() {
+	new_root
+	mkdir -p "${ROOT}/prefix/sbin"
+	cat > "${ROOT}/prefix/sbin/nvidia-firmware" <<-STUB
+	#!/bin/sh
+	exit $1
+	STUB
+	chmod +x "${ROOT}/prefix/sbin/nvidia-firmware"
+	PREFIX="${ROOT}/prefix" sh "${SRCDIR}/../pkg-install" nvidia-firmware \
+	    POST-INSTALL 2>&1
+}
+
+test_pkg_install_status() {
+	for status in 0 3 1 2 127; do
+		out=$(pkg_install_with_status ${status})
+		rc=$?
+		case ${status} in
+		0|3) want=0 ;;
+		*) want=1 ;;
+		esac
+		if [ ${rc} -ne ${want} ]; then
+			fail "pkg-install: the tool status ${status} gave the" \
+			    "installation status ${rc}, not ${want}" "${out}"
+			return
+		fi
+		case ${status} in
+		0)
+			if [ -n "${out}" ]; then
+				fail "pkg-install: a good fetch said something" \
+				    "${out}"
+				return
+			fi
+			;;
+		3)
+			case "${out}" in
+			*"was not placed"*) ;;
+			*)
+				fail "pkg-install: status 3 does not say that" \
+				    "the firmware was not placed" "${out}"
+				return
+				;;
+			esac
+			;;
+		*)
+			case "${out}" in
+			*"status ${status}"*"refused"*) ;;
+			*)
+				fail "pkg-install: the failure does not name" \
+				    "its status" "${out}"
+				return
+				;;
+			esac
+			;;
+		esac
+	done
+	# The tool itself is not there: the installation fails.
+	out=$(PREFIX="${ROOT}/nowhere" sh "${SRCDIR}/../pkg-install" \
+	    nvidia-firmware POST-INSTALL 2>&1)
+	rc=$?
+	if [ ${rc} -eq 0 ]; then
+		fail "pkg-install: a missing tool did not fail the installation"
+		return
+	fi
+	ok "no network installs the package and a refused firmware fails it"
+}
+
+# ---------------------------------------------------------------- hold 5
+# The inventory is written on every path after the copies are in place:
+# the module comes up between the commit and the pruning.  The next run
+# works on the directory.
+test_inventory_after_late_module() {
+	new_root
+	printf '0x2204\n' > "${PCIFILE}"
+	out=$(NVIDIA_FIRMWARE_TEST_KLD=not,not,loaded run_tool detect 2>&1)
+	rc=$?
+	if [ ${rc} -eq 0 ]; then
+		fail "late module: the detect did not fail" "${out}"
+		return
+	fi
+	case "${out}" in
+	*"unload the module and run the command again"*) ;;
+	*)
+		fail "late module: the message does not say what to do" "${out}"
+		return
+		;;
+	esac
+	if ! exists "${BOOT}/gsp_ga10x.bin"; then
+		fail "late module: the copy was not placed" "${out}"
+		return
+	fi
+	if ! grep -q 'gsp_ga10x.bin' "${BOOT}/SHA256SUMS" 2>/dev/null; then
+		fail "late module: the inventory does not name the copy"
+		return
+	fi
+	out=$(run_tool verify 2>&1)
+	rc=$?
+	if [ ${rc} -ne 0 ]; then
+		fail "late module: the next run refuses the directory" \
+		    "exit ${rc}" "${out}"
+		return
+	fi
+	ok "the inventory names the copies when the module comes up after them"
+}
+
+# A module that comes up before the copies: nothing is changed and the
+# message says what to do.
+test_module_before_copies() {
+	new_root
+	printf '0x2204\n' > "${PCIFILE}"
+	out=$(NVIDIA_FIRMWARE_TEST_KLD=not,loaded run_tool detect 2>&1)
+	rc=$?
+	if [ ${rc} -eq 0 ]; then
+		fail "module before: the detect did not fail" "${out}"
+		return
+	fi
+	case "${out}" in
+	*"unload the module and run the command again"*) ;;
+	*)
+		fail "module before: the message does not say what to do" \
+		    "${out}"
+		return
+		;;
+	esac
+	if exists "${BOOT}/gsp_ga10x.bin"; then
+		fail "module before: a copy was placed"
+		return
+	fi
+	ok "a module that comes up before the copies stops the run with a plain message"
+}
+
+# ---------------------------------------------------------------- hold 6
+# A dry run takes no lock and creates no file: the lock is in a place
+# that cannot be written, and the dry run of every command works.
+test_dry_run_without_lock() {
+	new_root
+	printf '0x2204\n' > "${PCIFILE}"
+	run_tool detect >/dev/null 2>&1
+	NF_TEST_LOCK=${WORK}/nodir/lock
+	export NF_TEST_LOCK
+	for cmd in "detect -n" "fetch -n" "install --all -n" "clean -n" \
+	    "remove -n gsp_ga10x.bin"; do
+		# shellcheck disable=SC2086
+		out=$(run_tool ${cmd} 2>&1)
+		rc=$?
+		if [ ${rc} -ne 0 ]; then
+			unset NF_TEST_LOCK
+			fail "dry run: '${cmd}' needs the lock" "exit ${rc}" "${out}"
+			return
+		fi
+	done
+	# The control: the same command without -n cannot take the lock.
+	out=$(run_tool clean 2>&1)
+	rc=$?
+	unset NF_TEST_LOCK
+	if [ ${rc} -eq 0 ]; then
+		fail "dry run: the control run did not need the lock" "${out}"
+		return
+	fi
+	if [ -e "${WORK}/nodir" ]; then
+		fail "dry run: a file was created for the lock"
+		return
+	fi
+	if ! exists "${BOOT}/gsp_ga10x.bin"; then
+		fail "dry run: a dry run changed the boot directory"
+		return
+	fi
+	ok "a dry run takes no lock and creates no file"
+}
+
+# ---------------------------------------------------------------- hold 7
+# An option that a command does not take and a word that a command does
+# not take are refused with the status 2, and nothing is changed: the
+# word "keep-versions" is not "--keep-versions" and must not remove the
+# images of the older versions.
+test_options_refused() {
+	new_root
+	printf '0x2204\n' > "${PCIFILE}"
+	run_tool detect --driver-version 580.178.04 >/dev/null 2>&1
+	run_tool detect --keep-versions >/dev/null 2>&1
+	before=$(boot_state)
+	if ! exists "${BOOT}/gsp_ga10x.bin"; then
+		fail "options: the setup did not place the images"
+		return
+	fi
+	for cmd in "detect keep-versions" "status --all" "verify --force x" \
+	    "list --from /nowhere" "fetch --expect-card" "clean --all" \
+	    "clean extra" "remove -n gsp_ga10x.bin gsp_tu10x.bin" \
+	    "install --all --cards" "detect --supported" "list --no-delete"; do
+		# shellcheck disable=SC2086
+		out=$(run_tool ${cmd} 2>&1)
+		rc=$?
+		if [ ${rc} -ne 2 ]; then
+			fail "options: '${cmd}' gave status ${rc}, not 2" "${out}"
+			return
+		fi
+		case "${out}" in
+		*"not an option of"*|*"not understood"*) ;;
+		*)
+			fail "options: '${cmd}' did not say what it refused" \
+			    "${out}"
+			return
+			;;
+		esac
+	done
+	after=$(boot_state)
+	if [ "${before}" != "${after}" ]; then
+		fail "options: a refused command changed the boot directory"
+		return
+	fi
+	# What a command takes is still accepted.
+	for cmd in "detect -n --no-delete --keep-versions --expect-card" \
+	    "fetch -n --driver-version 620.73.04" "list --cards" "list --supported" \
+	    "status" "verify" "install -n --force gsp_tu10x.bin" \
+	    "remove -n gsp_ga10x.bin" "clean -n"; do
+		# shellcheck disable=SC2086
+		out=$(run_tool ${cmd} 2>&1)
+		rc=$?
+		if [ ${rc} -ne 0 ]; then
+			fail "options: '${cmd}' was refused" "exit ${rc}" "${out}"
+			return
+		fi
+	done
+	ok "an option or a word that a command does not take is refused and changes nothing"
+}
+
+# ---------------------------------------------------------------- hold 8
+# The message of a machine without a PCI bus names the command that was
+# run.
+test_no_bus_names_command() {
+	new_root
+	printf '0x2204\n' > "${PCIFILE}"
+	saved=${PCIFILE}
+	PCIFILE=none
+	fetch_out=$(run_tool fetch 2>&1)
+	detect_out=$(run_tool detect 2>&1)
+	PCIFILE=${saved}
+	case "${fetch_out}" in
+	*"nvidia-firmware fetch"*) ;;
+	*)
+		fail "no bus: the fetch does not name fetch" "${fetch_out}"
+		return
+		;;
+	esac
+	case "${fetch_out}" in
+	*"nvidia-firmware detect"*)
+		fail "no bus: the fetch names detect" "${fetch_out}"
+		return
+		;;
+	esac
+	case "${detect_out}" in
+	*"nvidia-firmware detect"*) ;;
+	*)
+		fail "no bus: the detect does not name detect" "${detect_out}"
+		return
+		;;
+	esac
+	ok "the message of a machine without a PCI bus names the command that was run"
+}
+
+# ---------------------------------------------------------------- hold 9
+# The list of the files fits a terminal: the columns of a line are at most
+# eighty characters wide; the families and the cards have lines of their
+# own.
+test_list_fits_terminal() {
+	new_root
+	printf '0x2204\n' > "${PCIFILE}"
+	run_tool detect >/dev/null 2>&1
+	for args in "list" "list --supported"; do
+		# shellcheck disable=SC2086
+		out=$(run_tool ${args} 2>&1)
+		wide=$(printf '%s\n' "${out}" | grep -v '^    ' | \
+		    awk 'length($0) > 80 { print length($0) ": " $0 }')
+		if [ -n "${wide}" ]; then
+			fail "list: '${args}' has a line that is wider than 80" \
+			    "${wide}"
+			return
+		fi
+		case "${out}" in
+		*"    families: GA10x"*) ;;
+		*)
+			fail "list: '${args}' lost the families" "${out}"
+			return
+			;;
+		esac
+	done
+	# The JSON keeps the whole hash.
+	out=$(run_tool list --json 2>&1)
+	if ! printf '%s' "${out}" | grep -Eq '[0-9a-f]{64}'; then
+		fail "list: the JSON does not hold the whole hash" "${out}"
+		return
+	fi
+	ok "the list fits an 80-column terminal and the JSON keeps the whole hash"
+}
+
+# --------------------------------------------------------------- hold 10
+# A pin table that holds a value that can never work is refused when it
+# is read: an upper-case hash, a version that is too long or that is not a
+# version.
+test_pin_table_values() {
+	new_root
+	hash=$(printf '%064d' 0 | tr 0 a)
+	upper=$(printf '%s' "${hash}" | tr a A)
+	long=$(printf '%033d' 7)
+	# The fields are the version and the hash.
+	for case_ in "620.73.04 ${upper} is not a hash" \
+	    "${long} ${hash} is not a driver version" \
+	    "620. ${hash} is not a driver version" \
+	    ".620 ${hash} is not a driver version" \
+	    "620..73 ${hash} is not a driver version" \
+	    "620.73a ${hash} is not a driver version"; do
+		set -- ${case_}
+		version=$1
+		sha=$2
+		printf '%s\tgsp_ga10x.bin\t1\t%s\n' "${version}" "${sha}" \
+		    > "${ROOT}/share/nvidia-firmware/versions.list"
+		out=$(run_tool list --supported 2>&1)
+		rc=$?
+		if [ ${rc} -eq 0 ]; then
+			fail "pin table: '${version}' '${sha}' was accepted" \
+			    "${out}"
+			return
+		fi
+		shift 2
+		case "${out}" in
+		*"$*"*) ;;
+		*)
+			fail "pin table: the reason '$*' is not told" "${out}"
+			return
+			;;
+		esac
+	done
+	# A version of 31 digits and a lower-case hash are good.
+	good=$(printf '%031d' 7)
+	printf '%s\tgsp_ga10x.bin\t1\t%s\n' "${good}" "${hash}" \
+	    > "${ROOT}/share/nvidia-firmware/versions.list"
+	out=$(run_tool list --supported 2>&1)
+	rc=$?
+	if [ ${rc} -ne 0 ]; then
+		fail "pin table: the longest good version was refused" \
+		    "exit ${rc}" "${out}"
+		return
+	fi
+	ok "a pin table with an upper-case hash or a bad version is refused"
+}
+
+# --------------------------------------------------------------- hold 11
+# The test suite sees a file that changed without changing its name.
+test_boot_state_sees_content() {
+	new_root
+	printf '0x2204\n' > "${PCIFILE}"
+	run_tool detect >/dev/null 2>&1
+	before=$(boot_state)
+	if [ -z "${before}" ]; then
+		fail "boot state: the state of a filled directory is empty"
+		return
+	fi
+	printf 'changed\n' >> "${BOOT}/gsp_ga10x.bin"
+	after=$(boot_state)
+	if [ "${before}" = "${after}" ]; then
+		fail "boot state: a changed file is not a changed state"
+		return
+	fi
+	ok "the state of the boot directory holds the content of the files"
+}
+
+# --------------------------------------------------------------- hold 12
+# The generators of the headers: a version that the program cannot read is
+# refused at build time, the temporary file has a name that cannot be
+# guessed, and a header that did not change keeps its time.
+test_generators() {
+	new_case
+	gen=${WORK}/gen
+	rm -rf "${gen}"
+	mkdir -p "${gen}"
+	for v in 1.2.3. .1.2.3 1..2.3 1.2 1.2.3.4.5 1234567.1.1 1.2.x 'a;b.1.2'; do
+		out=$(NF_VERSION="$v" sh "${SRCDIR}/embed-version.sh" \
+		    "${gen}/v.h" 2>&1)
+		rc=$?
+		if [ ${rc} -eq 0 ]; then
+			fail "generators: the version '$v' was accepted" "${out}"
+			return
+		fi
+		case "${out}" in
+		*NF_VERSION*) ;;
+		*)
+			fail "generators: the refusal of '$v' does not name" \
+			    "NF_VERSION" "${out}"
+			return
+			;;
+		esac
+	done
+	for v in 2026.11.26 2026.11.26.1 1.2.3; do
+		if ! NF_VERSION="$v" sh "${SRCDIR}/embed-version.sh" \
+		    "${gen}/v.h" >/dev/null 2>&1; then
+			fail "generators: the version '$v' was refused"
+			return
+		fi
+	done
+	# The program reads every version the generator takes.
+	for v in 2026.11.26 2026.11.26.1; do
+		NF_VERSION="$v" sh "${SRCDIR}/embed-version.sh" "${gen}/v.h"
+		if ! grep -q "\"$v\"" "${gen}/v.h"; then
+			fail "generators: the header does not hold '$v'"
+			return
+		fi
+	done
+	# No arguments and an output that cannot be written.
+	if sh "${SRCDIR}/embed-version.sh" >/dev/null 2>&1; then
+		fail "generators: embed-version.sh ran without a header"
+		return
+	fi
+	if NF_VERSION=2026.11.26 sh "${SRCDIR}/embed-version.sh" \
+	    "${gen}/nodir/v.h" >/dev/null 2>&1; then
+		fail "generators: a header in a directory that is not there" \
+		    "was written"
+		return
+	fi
+	if NF_DATA_PATH=/x sh "${SRCDIR}/embed-paths.sh" \
+	    "${gen}/nodir/p.h" >/dev/null 2>&1 ||
+	    sh "${SRCDIR}/embed-families.sh" "${FAMILIES}" \
+	    "${gen}/nodir/f.h" >/dev/null 2>&1; then
+		fail "generators: a header in a directory that is not there" \
+		    "was written"
+		return
+	fi
+	# A link in the build directory is never written through.
+	for g in version paths families; do
+		rm -f "${gen}/victim" "${gen}/h.h"*
+		printf 'keep\n' > "${gen}/victim"
+		ln -s "${gen}/victim" "${gen}/h.h.tmp"
+		case ${g} in
+		version) NF_VERSION=2026.11.26 sh "${SRCDIR}/embed-version.sh" \
+			    "${gen}/h.h" ;;
+		paths) NF_DATA_PATH=/x sh "${SRCDIR}/embed-paths.sh" \
+			    "${gen}/h.h" ;;
+		families) sh "${SRCDIR}/embed-families.sh" "${FAMILIES}" \
+			    "${gen}/h.h" ;;
+		esac >/dev/null 2>&1
+		if [ "$(cat "${gen}/victim")" != keep ]; then
+			fail "generators: embed-${g}.sh wrote through a link"
+			return
+		fi
+		if [ ! -s "${gen}/h.h" ]; then
+			fail "generators: embed-${g}.sh wrote no header"
+			return
+		fi
+		# Run it again: the header did not change and keeps its time.
+		touch -t 200001010000 "${gen}/h.h"
+		case ${g} in
+		version) NF_VERSION=2026.11.26 sh "${SRCDIR}/embed-version.sh" \
+			    "${gen}/h.h" ;;
+		paths) NF_DATA_PATH=/x sh "${SRCDIR}/embed-paths.sh" \
+			    "${gen}/h.h" ;;
+		families) sh "${SRCDIR}/embed-families.sh" "${FAMILIES}" \
+			    "${gen}/h.h" ;;
+		esac >/dev/null 2>&1
+		if find "${gen}/h.h" -newer "${gen}/victim" | grep -q .; then
+			fail "generators: embed-${g}.sh rewrote an unchanged header"
+			return
+		fi
+		if ls "${gen}" | grep -q 'h\.h\.[A-Za-z0-9]\{6\}$'; then
+			fail "generators: embed-${g}.sh left a temporary file"
+			return
+		fi
+	done
+	ok "the generators refuse a version the program cannot read and never write through a link"
+}
+
+# --------------------------------------------------------------- hold 13
+# A second build in the same directory with another version carries the
+# new version.
+test_rebuild_new_version() {
+	new_case
+	mk=$(command -v bmake 2>/dev/null || command -v make 2>/dev/null)
+	if [ -z "${mk}" ]; then
+		fail "rebuild: there is no bmake to build with"
+		return
+	fi
+	dir=${WORK}/rebuild
+	rm -rf "${dir}"
+	mkdir -p "${dir}"
+	(cd "${SRCDIR}" && cp -R Makefile ./*.c ./*.h ./*.sh nvidia-firmware.8 \
+	    nvidia-firmware.families "${dir}/") 2>/dev/null
+	mkdir -p "${dir}/tests"
+	for v in 2026.11.26 2026.11.27; do
+		if ! env -i PATH="${PATH}" TMPDIR="${TMPDIR}" NF_VERSION="$v" \
+		    "${mk}" -C "${dir}" nvidia-firmware-test \
+		    > "${dir}/build.log" 2>&1; then
+			fail "rebuild: the build of ${v} failed" \
+			    "$(tail -5 "${dir}/build.log")"
+			return
+		fi
+		got=$("${dir}/nvidia-firmware-test" --version 2>&1)
+		case "${got}" in
+		*"nvidia-firmware ${v}"*) ;;
+		*)
+			fail "rebuild: after the build of ${v} the program" \
+			    "says: ${got}"
+			return
+			;;
+		esac
+	done
+	# The same values again: nothing is made again.
+	if ! out=$(env -i PATH="${PATH}" TMPDIR="${TMPDIR}" NF_VERSION=2026.11.27 \
+	    "${mk}" -C "${dir}" nvidia-firmware-test 2>&1) ||
+	    ! printf '%s' "${out}" | grep -q 'up to date'; then
+		fail "rebuild: a build with the same values built again" "${out}"
+		return
+	fi
+	ok "a second build with another version carries the new version"
+}
+
+# --------------------------------------------------------------- hold 14
+# The products of a build are taken away when the values that were compiled
+# into them changed, and only then.
+test_stale_products() {
+	new_case
+	dir=${WORK}/stale
+	rm -rf "${dir}"
+	mkdir -p "${dir}"
+	stale=${SRCDIR}/nf-stale.sh
+	if sh "${stale}" >/dev/null 2>&1 || \
+	    sh "${stale}" "${dir}/stamp" >/dev/null 2>&1; then
+		fail "stale: the script ran without a stamp and a file"
+		return
+	fi
+	printf 'old\n' > "${dir}/prog"
+	NF_VERSION=2026.11.26 NF_DATA_PATH=/a sh "${stale}" "${dir}/stamp" \
+	    "${dir}/prog" "${dir}/none"
+	if [ -e "${dir}/prog" ] || [ ! -s "${dir}/stamp" ]; then
+		fail "stale: a build without a stamp kept its products"
+		return
+	fi
+	printf 'new\n' > "${dir}/prog"
+	NF_VERSION=2026.11.26 NF_DATA_PATH=/a sh "${stale}" "${dir}/stamp" \
+	    "${dir}/prog"
+	if [ ! -e "${dir}/prog" ]; then
+		fail "stale: a build with the same values took its products away"
+		return
+	fi
+	for change in "NF_VERSION=2026.11.27 NF_DATA_PATH=/a" \
+	    "NF_VERSION=2026.11.27 NF_DATA_PATH=/b"; do
+		printf 'new\n' > "${dir}/prog"
+		# shellcheck disable=SC2086
+		env ${change} sh "${stale}" "${dir}/stamp" "${dir}/prog"
+		if [ -e "${dir}/prog" ]; then
+			fail "stale: '${change}' kept the products of an" \
+			    "earlier build"
+			return
+		fi
+	done
+	if NF_VERSION=1 NF_DATA_PATH=/c sh "${stale}" "${dir}/nodir/stamp" \
+	    "${dir}/prog" >/dev/null 2>&1; then
+		fail "stale: a stamp in a directory that is not there was written"
+		return
+	fi
+	ok "the products of a build with other values are taken away and only those"
+}
+
+# --------------------------------------------------------------- hold 15
+# The release of the driver holds hundreds of members (402 in the one of
+# 620.73.04): a release of 300 members is read, and one that holds more
+# than the tool will hold is refused before anything is read from it.
+make_big_release() {
+	_release=NVIDIA-FreeBSD-x86_64-620.73.04
+	rm -rf "${WORK}/big-src"
+	mkdir -p "${WORK}/big-src/${_release}/firmware/gsp_ga10x" \
+	    "${WORK}/big-src/${_release}/other" "$2"
+	cp "${MIRROR}/620.73.04/gsp_ga10x.bin" \
+	    "${WORK}/big-src/${_release}/firmware/gsp_ga10x/gsp_ga10x.bin"
+	mkdir -p "${WORK}/big-src/${_release}/firmware/ucodes_ga10x"
+	cp "${MIRROR}/620.73.04/ucodes_ga10x.bin" \
+	    "${WORK}/big-src/${_release}/firmware/ucodes_ga10x/ucodes_ga10x.bin"
+	(cd "${WORK}/big-src/${_release}/other" && \
+	    awk -v n="$1" 'BEGIN { for (i = 0; i < n; i++) print "f" i }' | \
+	    xargs touch)
+	(cd "${WORK}/big-src" && tar -cJf "$2/${_release}.tar.xz" "${_release}")
+}
+
+test_release_member_count() {
+	new_root
+	printf '0x2204\n' > "${PCIFILE}"
+	make_big_release 400 "${ROOT}/big-mirror"
+	out=$(MIRROR="${ROOT}/big-mirror" run_tool fetch 2>&1)
+	rc=$?
+	if [ ${rc} -ne 0 ] || ! exists "${BOOT}/gsp_ga10x.bin"; then
+		fail "members: a release of 400 members was not read" \
+		    "exit ${rc}" "${out}"
+		return
+	fi
+	rm -rf "${BOOT}"
+	make_big_release 8300 "${ROOT}/huge-mirror"
+	out=$(MIRROR="${ROOT}/huge-mirror" run_tool fetch 2>&1)
+	rc=$?
+	if [ ${rc} -eq 0 ]; then
+		fail "members: a release of 8300 members was read" "${out}"
+		return
+	fi
+	case "${out}" in
+	*"too many members"*) ;;
+	*)
+		fail "members: the refusal does not say why" "${out}"
+		return
+		;;
+	esac
+	if exists "${BOOT}/gsp_ga10x.bin"; then
+		fail "members: a file of a refused release was placed"
+		return
+	fi
+	ok "a release of hundreds of members is read and one of thousands is refused"
+}
+
 test_two_families
 test_cards_gone
 test_empty_directory_removed
@@ -3096,6 +3878,31 @@ test_devd_rule_two_placeholders
 test_paths_header
 test_size_limit
 test_install_dry_run_json
+test_download_path
+test_exit_status_of_fetch
+test_no_fetch_program
+test_pkg_install_status
+test_inventory_after_late_module
+test_module_before_copies
+test_dry_run_without_lock
+test_options_refused
+test_no_bus_names_command
+test_list_fits_terminal
+test_pin_table_values
+test_boot_state_sees_content
+test_generators
+test_rebuild_new_version
+test_stale_products
+test_release_member_count
+
+# Every case is numbered once and says ok or not ok once: the numbers of
+# the TAP lines are 1 to N without a hole and without a repeat.
+if [ "${CASE}" -ne "$((PASS + FAIL))" ]; then
+	printf 'not ok %d - the cases are numbered %d times and %d of them ' \
+	    "$((CASE + 1))" "${CASE}" "$((PASS + FAIL))"
+	printf 'said ok or not ok\n'
+	FAIL=$((FAIL + 1))
+fi
 
 printf '1..%d\n' "$((PASS + FAIL))"
 printf '# passed %d, failed %d\n' "$PASS" "$FAIL"

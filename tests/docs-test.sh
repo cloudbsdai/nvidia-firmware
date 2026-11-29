@@ -541,8 +541,17 @@ new_case
 offenders=
 for file in "${ROOT}/README.md" "${PORT}/pkg-message" "${PORT}/pkg-descr"; do
 	[ -f "${file}" ] || continue
-	found=$(grep -nE 'installation places|places the firmware|is placed in /boot/firmware/nvidia' \
+	found=$(grep -niE 'installation places|places the firmware|is placed in /boot/firmware/nvidia' \
 	    "${file}" 2>/dev/null)
+	# Any other wording that promises the same: the installation or the
+	# package places, ships, carries or holds the firmware.  A sentence
+	# that denies it ("is not in the package") is not a promise.
+	more=$(grep -niE '(installation|installs?|package)[^.|`]* (places|puts|ships|carries|contains|holds|includes|delivers|provides)[^.|`]*firmware' \
+	    "${file}" 2>/dev/null | grep -viE ' not |never|no firmware|without')
+	if [ -n "${more}" ]; then
+		found="${found}${found:+
+}${more}"
+	fi
 	[ -n "${found}" ] || continue
 	offenders="${offenders}${file}:
 ${found}
@@ -754,6 +763,37 @@ if [ -n "${missing}" ]; then
 else
 	ok "the README unloads the module before the package goes away, and" \
 	    "says what the command that takes the files away needs"
+fi
+
+# --------------------------------------------------------------- test 21
+# The README fits a narrow screen: no line of it holds a whole sha256 (the
+# hash of a file is in the pin table, and a table with a column of sixty-
+# four digits does not fit a phone).
+new_case
+wide=$(grep -nE '[0-9a-f]{64}' "${ROOT}/README.md" | cut -c1-80)
+if [ -n "${wide}" ]; then
+	fail "narrow screen: the README holds a whole hash" "${wide}"
+else
+	ok "the README holds no line with a whole hash"
+fi
+
+# --------------------------------------------------------------- test 22
+# The README says what the exit status of the tool means, because the
+# installation of the package acts on it, and says how to keep the files
+# that no adapter needs.
+new_case
+missing=
+tr '\n' ' ' < "${ROOT}/README.md" | \
+    grep -qE 'exit status is 0.*1 when it failed.*2 when it was used wrongly.*3 when the firmware could not be had' || \
+    missing="${missing} the four exit statuses"
+grep -q 'nvidia_firmware_no_delete' "${ROOT}/README.md" || \
+    missing="${missing} nvidia_firmware_no_delete"
+grep -q -- '--no-delete' "${ROOT}/README.md" || \
+    missing="${missing} --no-delete"
+if [ -n "${missing}" ]; then
+	fail "README: the README does not say" "${missing}"
+else
+	ok "the README tells the exit statuses and how to keep the images"
 fi
 
 printf '1..%d\n' "${CASE}"

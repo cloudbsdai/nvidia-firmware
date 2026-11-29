@@ -1,7 +1,8 @@
 # nvidia-firmware
 
-The `nvidia-firmware` package places the NVIDIA GSP firmware that the
-graphics adapters of a machine need into `/boot/firmware/nvidia`.
+The `nvidia-firmware` tool fetches the NVIDIA GSP firmware that the
+graphics adapters of a machine need and places it in
+`/boot/firmware/nvidia`.
 
 The firmware is not in the package.  The tool fetches the file the
 adapters need from NVIDIA, checks its size and its hash against the pin
@@ -72,9 +73,10 @@ found, and every file it placed or took away:
     placed: gsp_ga10x.bin
     removed: gsp_tu10x.bin
 
-`list` prints the pin table, one file per line: the version, the file,
-the size, the hash, the families the file serves and whether it is in
-place.  `list --supported` prints the firmware the package supports and
+`list` prints the pin table: one line per file with the version, the
+file, the size, the first twelve characters of the hash and whether it
+is in place, and under it the families the file serves and the adapters
+that need it.  The JSON holds the whole hash.  `list --supported` prints the firmware the package supports and
 nothing else, and `list --cards` prints the adapters of the machine
 with the files each of them needs.
 
@@ -92,7 +94,16 @@ place.  `remove` and `clean` print the file they took away:
     removed: gsp_ga10x.bin
 
 A command that fails says why on the standard error, with the name of
-the program in front of the line.
+the program in front of the line.  The exit status is 0 when the command
+did what it was asked to do, 1 when it failed (a file that does not
+match the pin table is one), 2 when it was used wrongly (an option or a
+word the command does not take) and 3 when the firmware could not be had
+(no network).  The installation of the package goes on without the
+firmware on status 3 and fails on any other failure of the fetch.
+
+The tool removes the files it placed that no adapter of the machine
+needs.  To keep them, run `detect --no-delete` or set
+`nvidia_firmware_no_delete="YES"` in `/etc/rc.conf`.
 
 ### When the machine has no network
 
@@ -105,24 +116,23 @@ per driver version.
 
 ## The firmware the package supports
 
-Every file of the table below is fetched from NVIDIA and is checked
-against the pin table of the package before it is placed.  The table
-names the driver release every file belongs to, its size, its hash and
-the chips it serves.
+Every file of the list below is fetched from NVIDIA and is checked
+against the pin table of the package before it is placed.  The list
+names the driver release every file belongs to, its size and the chips
+it serves.  The hash of every file is in the pin table, and
+`nvidia-firmware list --json` prints it.
 
-The table is generated from the files of the package, and it is checked
-against them: the two are always the same, and the table is not written
+The list is generated from the files of the package, and it is checked
+against them: the two are always the same, and the list is not written
 by hand.
 
 <!-- BEGIN SUPPORTED FIRMWARE -->
-| Driver release | File | Size (bytes) | sha256 | GPU families |
-|---|---|---|---|---|
-| 580.178.04 | gsp_tu10x.bin | 30483544 | 369602eb3c63a398c0532052317938389a3d29e0f5660179dd15b47cda177df2 | TU10x (Quadro RTX, TITAN RTX, RTX 20xx, GTX 16xx), GA100 |
-| 580.178.04 | gsp_ga10x.bin | 75028464 | 3b89a63f2e7a0b496113d6e727564e902456fd81017b21d35d3eaba76b24dab2 | GA10x (RTX 30xx, RTX A-series), AD10x (RTX Ada, RTX 3050 A, RTX 40xx), GH100, GB20x (Blackwell, RTX PRO, RTX Spark, RTX 6000D, RTX 50xx) |
-| 620.73.04 | gsp_tu10x.bin | 16700304 | 29e794f2826c441390a24d92b65476e18000e256a036b075a98b14002fc4693d | TU10x (Quadro RTX, TITAN RTX, RTX 20xx, GTX 16xx), GA100 |
-| 620.73.04 | gsp_ga10x.bin | 18278552 | db14c665049472a75bc2f1f1ba8f96345da76188aa9debc287c694445a3f19f2 | GA10x (RTX 30xx, RTX A-series), AD10x (RTX Ada, RTX 3050 A, RTX 40xx), GH100, GB20x (Blackwell, RTX PRO, RTX Spark, RTX 6000D, RTX 50xx) |
-| 620.73.04 | ucodes_tu10x.bin | 12532480 | ea49202bbab8edd513d532d6b6c5ca1d88475311fb224e0ac9bdba61035060b5 | TU10x (Quadro RTX, TITAN RTX, RTX 20xx, GTX 16xx), GA100 |
-| 620.73.04 | ucodes_ga10x.bin | 56128512 | bbd68cb1b51f074e2d91107ed3dd10e813bbeadc6947859690f92331625cf58c | GA10x (RTX 30xx, RTX A-series), AD10x (RTX Ada, RTX 3050 A, RTX 40xx), GH100, GB20x (Blackwell, RTX PRO, RTX Spark, RTX 6000D, RTX 50xx) |
+- `gsp_tu10x.bin` of the driver release 580.178.04, 30483544 bytes: TU10x (Quadro RTX, TITAN RTX, RTX 20xx, GTX 16xx), GA100
+- `gsp_ga10x.bin` of the driver release 580.178.04, 75028464 bytes: GA10x (RTX 30xx, RTX A-series), AD10x (RTX Ada, RTX 3050 A, RTX 40xx), GH100, GB20x (Blackwell, RTX PRO, RTX Spark, RTX 6000D, RTX 50xx)
+- `gsp_tu10x.bin` of the driver release 620.73.04, 16700304 bytes: TU10x (Quadro RTX, TITAN RTX, RTX 20xx, GTX 16xx), GA100
+- `gsp_ga10x.bin` of the driver release 620.73.04, 18278552 bytes: GA10x (RTX 30xx, RTX A-series), AD10x (RTX Ada, RTX 3050 A, RTX 40xx), GH100, GB20x (Blackwell, RTX PRO, RTX Spark, RTX 6000D, RTX 50xx)
+- `ucodes_tu10x.bin` of the driver release 620.73.04, 12532480 bytes: TU10x (Quadro RTX, TITAN RTX, RTX 20xx, GTX 16xx), GA100
+- `ucodes_ga10x.bin` of the driver release 620.73.04, 56128512 bytes: GA10x (RTX 30xx, RTX A-series), AD10x (RTX Ada, RTX 3050 A, RTX 40xx), GH100, GB20x (Blackwell, RTX PRO, RTX Spark, RTX 6000D, RTX 50xx)
 <!-- END SUPPORTED FIRMWARE -->
 
 ### The GPU families
