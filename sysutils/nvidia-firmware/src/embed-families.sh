@@ -19,6 +19,12 @@ if [ -z "${src}" ] || [ -z "${out}" ]; then
 	exit 1
 fi
 
+# The header is written through the helper of the generators: a file whose
+# name cannot be guessed, moved over the real one only when it differs.
+. "$(dirname "$0")/nf-gen.sh"
+nf_gen_begin "${out}"
+tmp=${nf_gen_tmp}
+
 {
 	echo "/*"
 	echo " * Generated from $(basename "${src}") by embed-families.sh."
@@ -26,7 +32,7 @@ fi
 	echo " */"
 	echo ""
 	echo "static const char nf_families_text[] ="
-} > "${out}.tmp"
+} > "${tmp}"
 
 # The two placeholders keep the escaping of the text simple: a backslash
 # and a double quote are the only characters a C string needs them for.
@@ -36,8 +42,8 @@ awk '
 	gsub(/"/, "@@NFDQ@@", $0)
 	printf "\"%s\\n\"\n", $0
 }
-' "${src}" | sed -e 's/@@NFBS@@/\\\\/g' -e 's/@@NFDQ@@/\\"/g' >> "${out}.tmp"
+' "${src}" | sed -e 's/@@NFBS@@/\\\\/g' -e 's/@@NFDQ@@/\\"/g' >> "${tmp}"
 
-echo ";" >> "${out}.tmp"
+echo ";" >> "${tmp}"
 
-mv "${out}.tmp" "${out}"
+nf_gen_end "${out}"

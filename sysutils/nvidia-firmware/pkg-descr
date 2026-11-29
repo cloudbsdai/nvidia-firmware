@@ -1,2 +1,4 @@
-NVIDIA GSP firmware, extracted at build time from NVIDIA's release; the
-nvidia-firmware tool places what the present GPUs need into /boot
+Provide the tool that fetches the NVIDIA GSP firmware the graphics
+adapters of the machine need and places it in /boot/firmware/nvidia; the
+firmware is fetched when it is needed, and every file is checked against
+the pin table before it is put in place
