@@ -102,6 +102,7 @@ test: extract
 	    "$$NF_WRKSRC"
 	@$$NF_MKDIR "$$NF_WRKDIR/tmp"
 	cd "$$NF_WRKSRC/src" && $$NF_SETENVI TMPDIR="$$NF_WRKDIR/tmp" \
+	    NF_REPO_ROOT="$$NF_REPO_ROOT" \
 	    $$NF_MAKE_CMD $$NF_MAKE_FLAGS Makefile \
 	    "NF_VERSION=$$NF_DISTVERSION" test
 

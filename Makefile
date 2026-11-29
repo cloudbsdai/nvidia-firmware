@@ -300,6 +300,7 @@ test:
 	"") ;; \
 	*) set -- "$$@" "WRKDIRPREFIX=$$NF_WRKDIRPREFIX" ;; \
 	esac; \
+	NF_REPO_ROOT=`pwd`; export NF_REPO_ROOT; \
 	cd "$$NF_PORTDIR" && env "$$@" \
 	    PORTSDIR="$$NF_PORTSDIR" \
 	    PREFIX="$$NF_PREFIX" \

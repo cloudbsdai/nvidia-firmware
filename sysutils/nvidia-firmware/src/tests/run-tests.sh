@@ -4105,9 +4105,44 @@ test_generator_helper() {
 
 # ---------------------------------------------------------------- r10 6
 # --dist-dir does nothing any more and is not an option of preflight.sh.
+# The files the check names are found from the root of the repository,
+# which the Makefile passes in NF_REPO_ROOT (run directly from a checkout
+# the root is three levels above the sources): no fixed relative depth in
+# the ports build.  The files are named once, here.
+TRACE_FILES="Makefile preflight.sh README.md sysutils/nvidia-firmware/Makefile sysutils/nvidia-firmware/src/Makefile"
+
+# trace_check ROOT: 0 when every file is there and none holds a trace of
+# the option, 1 when a trace is left (the lines are printed), 2 when a
+# file it names is missing or grep cannot read it.
+trace_check() {
+	for tc_f in ${TRACE_FILES}; do
+		[ -f "$1/${tc_f}" ] || { printf '%s\n' "missing: $1/${tc_f}"; return 2; }
+		tc_out=$(grep -n 'NF_DISTDIR\|dist-dir\|dist_dir' "$1/${tc_f}" 2>&1)
+		tc_rc=$?
+		case ${tc_rc} in
+		0)
+			printf '%s\n' "$1/${tc_f}:${tc_out}"
+			return 1
+			;;
+		1) ;;
+		*)
+			printf '%s\n' "unreadable: $1/${tc_f}: ${tc_out}"
+			return 2
+			;;
+		esac
+	done
+	return 0
+}
+
 test_no_dist_dir() {
 	new_case
-	out=$(sh "${SRCDIR}/../../../preflight.sh" --dist-dir /x 2>&1)
+	root=${NF_REPO_ROOT:-${SRCDIR}/../../..}
+	if [ ! -f "${root}/preflight.sh" ]; then
+		fail "dist-dir: the repository root is not at ${root}" \
+		    "set NF_REPO_ROOT to the root of the repository"
+		return
+	fi
+	out=$(sh "${root}/preflight.sh" --dist-dir /x 2>&1)
 	rc=$?
 	if [ ${rc} -ne 2 ]; then
 		fail "dist-dir: --dist-dir gave ${rc}, not 2" "${out}"
@@ -4120,14 +4155,67 @@ test_no_dist_dir() {
 		return
 		;;
 	esac
-	if grep -n 'NF_DISTDIR\|dist-dir\|dist_dir' \
-	    "${SRCDIR}/../../../Makefile" "${SRCDIR}/../../../preflight.sh" \
-	    "${SRCDIR}/../Makefile" "${SRCDIR}/../../../README.md" \
-	    >/dev/null 2>&1; then
-		fail "dist-dir: a trace of --dist-dir is left"
+	tout=$(trace_check "${root}")
+	rc=$?
+	if [ ${rc} -ne 0 ]; then
+		fail "dist-dir: a trace of --dist-dir is left or a file is missing (${rc})" "${tout}"
 		return
 	fi
 	ok "--dist-dir and NF_DISTDIR are gone"
+}
+
+# A file the check names that is not there, or cannot be read, makes the
+# check fail; a trace is found in each file and located.
+test_trace_check_negative() {
+	new_case
+	fx=${WORK}/trace-fixture
+	rm -rf "${fx}"
+	for f in ${TRACE_FILES}; do
+		mkdir -p "${fx}/$(dirname "$f")"
+		: >"${fx}/$f"
+	done
+	tout=$(trace_check "${fx}")
+	if [ $? -ne 0 ]; then
+		fail "trace check: a clean fixture did not pass" "${tout}"
+		return
+	fi
+	for f in ${TRACE_FILES}; do
+		mv "${fx}/$f" "${fx}/$f.gone"
+		tout=$(trace_check "${fx}")
+		rc=$?
+		mv "${fx}/$f.gone" "${fx}/$f"
+		if [ ${rc} -ne 2 ] || [ "${tout}" != "missing: ${fx}/$f" ]; then
+			fail "trace check: missing $f gave ${rc}" "${tout}"
+			return
+		fi
+		printf '%s\n' "x NF_DISTDIR y" >"${fx}/$f"
+		tout=$(trace_check "${fx}")
+		rc=$?
+		: >"${fx}/$f"
+		case "${tout}" in
+		"${fx}/$f:1:x NF_DISTDIR y") ;;
+		*) rc=9 ;;
+		esac
+		if [ ${rc} -ne 1 ]; then
+			fail "trace check: a trace in $f gave ${rc}, not 1" "${tout}"
+			return
+		fi
+	done
+	# grep that cannot read a file (exit 2): a stub in front of PATH
+	mkdir -p "${fx}/stub"
+	printf '#!/bin/sh\nexit 2\n' >"${fx}/stub/grep"
+	chmod 755 "${fx}/stub/grep"
+	tout=$(PATH="${fx}/stub:${PATH}" trace_check "${fx}")
+	rc=$?
+	case "${tout}" in
+	"unreadable: ${fx}/Makefile:"*) ;;
+	*) rc=9 ;;
+	esac
+	if [ ${rc} -ne 2 ]; then
+		fail "trace check: a grep error gave ${rc}, not 2" "${tout}"
+		return
+	fi
+	ok "a missing file, an unreadable file or a trace makes the dist-dir check fail, and is named"
 }
 
 # ---------------------------------------------------------------- r10 7
@@ -4262,6 +4350,7 @@ test_lock_status
 test_dry_run_fetches_nothing
 test_generator_helper
 test_no_dist_dir
+test_trace_check_negative
 test_option_names
 
 # Every case is numbered once and says ok or not ok once: the numbers of
