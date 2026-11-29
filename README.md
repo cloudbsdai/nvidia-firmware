@@ -41,7 +41,7 @@ The commands that change `/boot/firmware/nvidia` need the rights of root:
 run them as root or with `doas`.  A command that cannot take the lock of
 the tool says so.
 
-## The tool
+## Details
 
 `nvidia-firmware` is in `/usr/local/sbin`.
 
@@ -63,7 +63,7 @@ Every command that changes something accepts `-n`, which prints what it
 would do and changes nothing.  The manual page of the tool tells more:
 `man nvidia-firmware`.
 
-### What the commands print
+### Example Use
 
 `detect` prints the driver version it used, the number of adapters it
 found, and every file it placed or took away:

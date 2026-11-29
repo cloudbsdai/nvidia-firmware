@@ -558,7 +558,9 @@ test_list_cards_without_families() {
 		    "${out}" "${out2}"
 		return
 	fi
-	# Without a pin table there is nothing to list.
+	# Without a pin table there is nothing to list.  The second root is the
+	# same case: it is not numbered again.
+	CASE=$((CASE - 1))
 	new_root_without_share
 	printf '0x2204 pci0:1:0:0\n' > "${PCIFILE}"
 	out=$(run_tool list --cards 2>&1)
@@ -3009,7 +3011,7 @@ rm -rf "${WORK}"
 mkdir -p "${WORK}"
 
 
-# ================================================== the HOLD fixes of #2479
+# ================================================== the HOLD fixes of the first review rounds
 
 # The state of the boot directory: the names and the hashes of the files.
 # A file that changed without changing its name is a changed state.
@@ -3178,6 +3180,9 @@ pkg_install_with_status() {
 }
 
 test_pkg_install_status() {
+	# The loop runs in command substitutions, which lose the count: this
+	# test is numbered here, once.
+	new_case
 	for status in 0 3 1 2 127; do
 		out=$(pkg_install_with_status ${status})
 		rc=$?
