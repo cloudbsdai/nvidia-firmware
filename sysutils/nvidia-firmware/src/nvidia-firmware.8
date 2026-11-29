@@ -65,6 +65,14 @@ not match is never placed and nothing of it is left behind.
 .Pp
 The file is fetched from the release of the driver on
 .Lk https://download.nvidia.com/XFree86/FreeBSD-x86_64 .
+NVIDIA publishes its release for that architecture only; the
+firmware is the same file on every architecture, so the amd64 and the
+arm64 machines both take it from that release and check it against the
+same pin table.
+A machine of any other architecture is told that NVIDIA has no release
+for it and cannot fetch the firmware; it can take the release from a
+directory of its own with
+.Fl -from .
 A machine that has no network takes the file from a directory of its own
 with
 .Fl -from ;
@@ -202,9 +210,12 @@ places one file of the version, and
 places every file of the version.
 A file of somebody else that has the name of an image is never
 overwritten: the install refuses it before it fetches anything.
-The dry run fetches the files and checks them in a directory of its own
-and says what it would place; it fails in the same way as the run that
-follows it.
+The dry run fetches nothing: it asks for no address, reads no directory
+given with
+.Fl -from
+and says what it would place.
+It checks that the names are in the pin table and nothing more, so a file
+that does not match the pin table is found by the run that follows it.
 The result tells the files that are really in the boot directory; a file
 that was not placed is named as one that was not.
 .It Cm remove Ar image
@@ -245,7 +256,8 @@ program, the file
 .Pa /var/run/nvidia-firmware.lock ,
 and reads the state of the module under it.
 The check and the change are one thing then, and a run that finds the
-lock taken by another run changes nothing and says that the lock is held.
+lock taken by another run changes nothing, says that the lock is held and
+exits with the status 4.
 The lock is in a directory that only root may write in: the commands that
 change the boot directory have to run as root or with
 .Cm doas .
@@ -355,7 +367,10 @@ setting.
 The command did what it was asked to do.
 .It 1
 The command failed.
-A file that does not match the pin table is a failure of this kind.
+A file that does not match the pin table is a failure of this kind, and so
+are a file that is bigger than the size the pin table gives, a file that
+cannot be written, a release that cannot be read and a lock that cannot be
+taken for a reason other than another run holding it.
 .It 2
 The command was used wrongly: an option the command does not take, a
 word it does not take, or a missing argument.
@@ -365,8 +380,15 @@ The firmware could not be had: the machine has no network, there is no
 program, or the directory given with
 .Fl -from
 does not hold the file.
+A release for which NVIDIA has no file for the architecture of the machine,
+and a release that does not hold the file, are of this kind too.
 The package installation takes this status as a reason to go on without
 the firmware and any other failure of the fetch as a reason to fail.
+.It 4
+Another run of the program holds the lock.
+The command changed nothing; run it again when the other run is done.
+The package installation goes on without the firmware on this status too,
+because nothing is wrong with the package.
 .El
 .Sh EXAMPLES
 Place the firmware the adapters of the machine need:

@@ -97,9 +97,23 @@ A command that fails says why on the standard error, with the name of
 the program in front of the line.  The exit status is 0 when the command
 did what it was asked to do, 1 when it failed (a file that does not
 match the pin table is one), 2 when it was used wrongly (an option or a
-word the command does not take) and 3 when the firmware could not be had
-(no network).  The installation of the package goes on without the
-firmware on status 3 and fails on any other failure of the fetch.
+word the command does not take), 3 when the firmware could not be had
+(no network, no `fetch` or `tar`, a directory that does not hold the file,
+an architecture NVIDIA publishes no release for) and 4 when another run of
+the tool holds the lock.  A size cap, a write error and a file that does not
+match the pin table are status 1.  The installation of the package goes on
+without the firmware on status 3 and on status 4 (the package is good, and
+the firmware is fetched when the command is run again) and fails on any
+other failure of the fetch.
+
+`-n` fetches nothing: it says what the command would place and changes
+nothing.
+
+The firmware is fetched from the `x86_64` release of NVIDIA.  The firmware
+is the same file on every architecture, so the amd64 and the arm64 machines
+use the same release and the same pin table.  A machine of another
+architecture takes the release from a directory of its own with
+`nvidia-firmware fetch --from DIR`.
 
 The tool removes the files it placed that no adapter of the machine
 needs.  To keep them, run `detect --no-delete` or set

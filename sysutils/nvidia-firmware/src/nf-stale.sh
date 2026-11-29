@@ -32,10 +32,9 @@ if [ -f "${stamp}" ] && [ "$(cat "${stamp}")" = "${want}" ]; then
 fi
 
 rm -f "$@"
-tmp=$(mktemp "${stamp}.XXXXXX") || exit 1
-trap 'rm -f "${tmp}"' EXIT HUP INT TERM
-printf '%s\n' "${want}" > "${tmp}"
-mv "${tmp}" "${stamp}"
-trap - EXIT HUP INT TERM
+. "$(dirname "$0")/nf-gen.sh"
+nf_gen_begin "${stamp}"
+printf '%s\n' "${want}" > "${nf_gen_tmp}"
+nf_gen_end "${stamp}"
 
 exit 0

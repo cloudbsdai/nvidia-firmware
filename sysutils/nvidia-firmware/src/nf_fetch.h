@@ -34,15 +34,6 @@
 #include "nf_util.h"
 
 /*
- * Where the firmware comes from when there is no mirror.  The release of
- * a driver version holds the images of that version.
- */
-#define	NF_MIRROR_BASE "https://download.nvidia.com/XFree86/FreeBSD-x86_64"
-
-/* The name of the release of a driver version. */
-#define	NF_RELEASE_NAME "NVIDIA-FreeBSD-x86_64"
-
-/*
  * One image that was fetched and checked but that is not in place yet.
  * The image is in a temporary file in the boot directory: it is renamed
  * over its place when every image of the run has been fetched, so that a
@@ -66,15 +57,6 @@ void		nf_fetch_init(struct nf_fetch *);
 void		nf_fetch_free(struct nf_fetch *);
 
 /*
- * A directory of its own for the files that are fetched but not placed.
- * The dry run uses it: the files are fetched and checked there, and the
- * directory is taken away when the run is over.  Nothing of the boot
- * directory is touched by a dry run.
- */
-int		nf_fetch_tmpdir(char *, size_t);
-void		nf_fetch_rmdir(const char *);
-
-/*
  * Fetch the images of a version and check them against the pin table.
  *
  * The mirror is the directory the firmware is taken from when it is not
@@ -87,18 +69,22 @@ void		nf_fetch_rmdir(const char *);
  * and the call fails, so that nothing of it is left behind.
  *
  * The images are not in place when the call returns: the caller renames
- * them over their place.
+ * them over their place.  The call returns NF_FETCH_OK, NF_FETCH_FAILED
+ * or NF_FETCH_UNAVAILABLE.
  */
+#define	NF_FETCH_OK		0
+#define	NF_FETCH_FAILED		(-1)
+/*
+ * The firmware could not be had: no fetch or tar program, no network, a
+ * mirror or a release that does not hold the file, an architecture
+ * NVIDIA publishes no release for.  A file that was had and does not
+ * match the pin table, a size cap, a write error and every other failure
+ * are NF_FETCH_FAILED.  The caller turns the two into exit statuses.
+ */
+#define	NF_FETCH_UNAVAILABLE	(-2)
+
 int		nf_fetch_get(struct nf_fetch *, const char *mirror,
 		    const char *version, const struct nf_pin *,
 		    const struct nf_strlist *, const char *);
-
-/*
- * Did the last nf_fetch_get() fail because the firmware could not be had
- * (no fetch program, no network, a mirror that does not hold it)?  A file
- * that was had and does not match the pin table is not that case: it is
- * a failure of integrity.
- */
-int		nf_fetch_unavailable(void);
 
 #endif /* NF_FETCH_H */

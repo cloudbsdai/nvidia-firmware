@@ -121,10 +121,9 @@ export NF_REPO_PURPOSE=${REPO_PURPOSE}
 PORTDIR = sysutils/nvidia-firmware
 PORTSDIR ?= /usr/ports
 
-# Where the firmware tarballs are kept, and where the build happens.  Both
-# are overridden when the build must not write in the tree, for example:
-#   make test DISTDIR=/var/tmp/dist WRKDIRPREFIX=/var/tmp/wrk
-DISTDIR ?= $(PORTSDIR)/distfiles
+# Where the build happens.  It is overridden when the build must not write
+# in the tree, for example:
+#   make test WRKDIRPREFIX=/var/tmp/wrk
 WRKDIRPREFIX ?=
 
 # Where the port installs.  A staging root is honoured: PREFIX may be set
@@ -144,7 +143,6 @@ JSON ?= 0
 # The values the recipes read, in the environment.  See the note above.
 export NF_PORTDIR=${PORTDIR}
 export NF_PORTSDIR=${PORTSDIR}
-export NF_DISTDIR=${DISTDIR}
 export NF_WRKDIRPREFIX=${WRKDIRPREFIX}
 export NF_PREFIX=${PREFIX}
 export NF_STAGEDIR=${STAGEDIR}
@@ -175,7 +173,6 @@ help: purpose-check
 		"  JSON=1                    preflight writes the --json contract" \
 		"  PREFIX        where the port installs (now: $$NF_PREFIX)" \
 		"  PORTSDIR      the ports tree that holds the framework (now: $$NF_PORTSDIR)" \
-		"  DISTDIR       where the firmware tarballs are kept (now: $$NF_DISTDIR)" \
 		"  WRKDIRPREFIX  where the build happens (now: $$NF_WRKDIRPREFIX)" \
 		"  STAGEDIR      where the port is staged (now: $$NF_STAGEDIR)" \
 		"" \
@@ -200,12 +197,10 @@ purpose-check:
 preflight: purpose-check
 	@if [ "$$NF_JSON" = 1 ]; then \
 		sh preflight.sh --json --purpose "$(REPO_PURPOSE)" \
-		    --ports-dir "$$NF_PORTSDIR" --port-dir "$$NF_PORTDIR" \
-		    --dist-dir "$$NF_DISTDIR"; \
+		    --ports-dir "$$NF_PORTSDIR" --port-dir "$$NF_PORTDIR"; \
 	else \
 		sh preflight.sh --purpose "$(REPO_PURPOSE)" \
-		    --ports-dir "$$NF_PORTSDIR" --port-dir "$$NF_PORTDIR" \
-		    --dist-dir "$$NF_DISTDIR"; \
+		    --ports-dir "$$NF_PORTSDIR" --port-dir "$$NF_PORTDIR"; \
 	fi
 
 # "deps" and "install-deps" are the same target on every platform.  The
@@ -213,18 +208,16 @@ preflight: purpose-check
 # question comes first unless the YES switch is set.
 deps install-deps: purpose-check
 	@if sh preflight.sh --purpose "$(REPO_PURPOSE)" \
-	    --ports-dir "$$NF_PORTSDIR" --port-dir "$$NF_PORTDIR" \
-	    --dist-dir "$$NF_DISTDIR" >/dev/null 2>&1; then \
+	    --ports-dir "$$NF_PORTSDIR" --port-dir "$$NF_PORTDIR" >/dev/null 2>&1; then \
 		printf '%s\n' "install-deps: every prerequisite is present"; \
 		exit 0; \
 	fi || true; \
 	pkgs=`sh preflight.sh --missing-packages --ports-dir "$$NF_PORTSDIR" \
-	    --port-dir "$$NF_PORTDIR" --dist-dir "$$NF_DISTDIR" || true`; \
+	    --port-dir "$$NF_PORTDIR" || true`; \
 	if [ -z "$$pkgs" ]; then \
 		printf '%s\n' "install-deps: something is missing that no package provides:"; \
 		sh preflight.sh --purpose "$(REPO_PURPOSE)" \
-		    --ports-dir "$$NF_PORTSDIR" --port-dir "$$NF_PORTDIR" \
-		    --dist-dir "$$NF_DISTDIR"; \
+		    --ports-dir "$$NF_PORTSDIR" --port-dir "$$NF_PORTDIR"; \
 		exit 1; \
 	fi || true; \
 	printf '%s\n' "install-deps: missing:$$pkgs"; \
@@ -285,7 +278,6 @@ build:
 	*) set -- "$$@" "WRKDIRPREFIX=$$NF_WRKDIRPREFIX" ;; \
 	esac; \
 	cd "$$NF_PORTDIR" && env "$$@" \
-	    DISTDIR="$$NF_DISTDIR" \
 	    PORTSDIR="$$NF_PORTSDIR" \
 	    PREFIX="$$NF_PREFIX" \
 	    "$$bm" build
@@ -309,7 +301,6 @@ test:
 	*) set -- "$$@" "WRKDIRPREFIX=$$NF_WRKDIRPREFIX" ;; \
 	esac; \
 	cd "$$NF_PORTDIR" && env "$$@" \
-	    DISTDIR="$$NF_DISTDIR" \
 	    PORTSDIR="$$NF_PORTSDIR" \
 	    PREFIX="$$NF_PREFIX" \
 	    "$$bm" test
@@ -351,7 +342,6 @@ install:
 		esac; \
 	fi || true; \
 	cd "$$NF_PORTDIR" && env "$$@" \
-	    DISTDIR="$$NF_DISTDIR" \
 	    PORTSDIR="$$NF_PORTSDIR" \
 	    PREFIX="$$NF_PREFIX" \
 	    "$$bm" install

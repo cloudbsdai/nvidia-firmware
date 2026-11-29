@@ -73,6 +73,12 @@
  */
 #define	NF_EXIT_UNAVAILABLE	3
 /*
+ * Another run of the tool holds the lock.  The command changed nothing and
+ * is good to run again; it is not a failure of the package, so the
+ * installation of the package goes on and says what to do.
+ */
+#define	NF_EXIT_BUSY	4
+/*
  * The command line is good and the command may run.  It is not an exit
  * code: it is only what the parser of the options answers.
  */
@@ -463,18 +469,19 @@ nf_guard_close(struct nf_guard *g)
  * "Permission denied" alone leaves the reader without an idea of what
  * to do.
  */
-static void
+static int
 nf_guard_failed(const struct nf_guard *g)
 {
 	if (g->held) {
 		nf_error("another run of nvidia-firmware holds the lock %s; "
 		    "wait until it is done and run the command again",
 		    nf_lock_path());
-		return;
+		return (NF_EXIT_BUSY);
 	}
 	nf_error("cannot take the lock of the tool: %s; the lock is in %s and "
 	    "only root may write it: run this as root (doas nvidia-firmware "
 	    "...)", strerror(errno), nf_lock_path());
+	return (NF_EXIT_ERROR);
 }
 
 /*
@@ -1268,6 +1275,7 @@ struct nf_detect {
 	struct nf_fetch fetch;
 	const char *version;
 	int prune;			/* 1: the images that are not needed go */
+	int unavailable;		/* the fetch failed: no firmware to be had */
 };
 
 static void
@@ -1361,29 +1369,21 @@ nf_detect_record(struct nf_detect *d, const struct nf_config *cfg)
 }
 
 /*
- * Fetch the files that are not in place yet.  The dry run fetches them
- * into a directory of its own: it checks them and it places nothing.  The
- * run that follows fails in the same way when a file is not the one that
- * is pinned.
+ * Fetch the files that are not in place yet.  A dry run fetches nothing:
+ * it asks for no address and reads no mirror, and it says what it would
+ * place.
  */
 static int
 nf_detect_fetch(struct nf_detect *d, const struct nf_config *cfg)
 {
-	char tmpdir[PATH_MAX];
-	int error;
+	int rc;
 
-	tmpdir[0] = '\0';
-	if (d->todo.n == 0)
+	if (d->todo.n == 0 || cfg->dryrun)
 		return (0);
-	if (cfg->dryrun && nf_fetch_tmpdir(tmpdir, sizeof(tmpdir)) != 0) {
-		nf_error("cannot make a directory for the files: %s",
-		    strerror(errno));
-		return (-1);
-	}
-	error = nf_fetch_get(&d->fetch, cfg->mirror, d->version, &d->pin,
-	    &d->todo, cfg->dryrun ? tmpdir : cfg->boot);
-	nf_fetch_rmdir(tmpdir);
-	return (error);
+	rc = nf_fetch_get(&d->fetch, cfg->mirror, d->version, &d->pin,
+	    &d->todo, cfg->boot);
+	d->unavailable = (rc == NF_FETCH_UNAVAILABLE);
+	return (rc);
 }
 
 /*
@@ -1402,10 +1402,10 @@ nf_detect_place(struct nf_detect *d, const struct nf_config *cfg,
 	if (cfg->dryrun) {
 		/*
 		 * The dry run places nothing, but it says what it would
-		 * place: the files were fetched and checked.
+		 * place: the files that are not in place yet.
 		 */
-		for (i = 0; i < d->fetch.n; i++)
-			nf_strlist_add(&d->placed, d->fetch.items[i].name);
+		for (i = 0; i < d->todo.n; i++)
+			nf_strlist_add(&d->placed, d->todo.items[i]);
 		return (0);
 	}
 	if (d->prune ? !nf_guard_still_unloaded(guard) :
@@ -1449,12 +1449,13 @@ nf_detect_execute(struct nf_detect *d, struct nf_config *cfg,
 /*
  * The exit status of a command that fetches and failed: the status of
  * "the firmware could not be had" when that is the reason, and the one of
- * an error otherwise.
+ * an error otherwise (a size cap, a write error, a file that is not the
+ * pinned one).
  */
 static int
-nf_fetch_exit(void)
+nf_fetch_exit(int unavailable)
 {
-	return (nf_fetch_unavailable() ? NF_EXIT_UNAVAILABLE : NF_EXIT_ERROR);
+	return (unavailable ? NF_EXIT_UNAVAILABLE : NF_EXIT_ERROR);
 }
 
 /*
@@ -1495,6 +1496,7 @@ nf_cmd_place(struct nf_config *cfg, struct nf_options *opt, int prune)
 	struct nf_detect d;
 	struct nf_guard guard;
 	int error;
+	int unavailable;
 	int bus;
 
 	memset(&d, 0, sizeof(d));
@@ -1521,8 +1523,7 @@ nf_cmd_place(struct nf_config *cfg, struct nf_options *opt, int prune)
 		return (NF_EXIT_OK);
 	}
 	if (nf_guard_open(&guard, cfg->dryrun) != 0) {
-		nf_guard_failed(&guard);
-		return (NF_EXIT_ERROR);
+		return (nf_guard_failed(&guard));
 	}
 	if (prune) {
 		if (!nf_guard_allows(&guard)) {
@@ -1547,9 +1548,10 @@ nf_cmd_place(struct nf_config *cfg, struct nf_options *opt, int prune)
 	else
 		nf_detect_report_text(d.version, d.ncards, &d.placed, &d.removed,
 		    &d.boot);
+	unavailable = d.unavailable;
 	nf_detect_free(&d);
 	nf_guard_close(&guard);
-	return (error ? nf_fetch_exit() : NF_EXIT_OK);
+	return (error ? nf_fetch_exit(unavailable) : NF_EXIT_OK);
 }
 
 static int
@@ -2133,6 +2135,26 @@ nf_install_failed(const struct nf_strlist *images,
 }
 
 /*
+ * Does the pin table hold every image of the install?  The dry run checks
+ * the names and nothing else.
+ */
+static int
+nf_install_check_pins(const struct nf_pin *pin, const char *version,
+    const struct nf_strlist *images)
+{
+	size_t i;
+
+	for (i = 0; i < images->n; i++) {
+		if (nf_pin_image(pin, version, images->items[i]) == NULL) {
+			nf_error("%s of the driver %s is not in the pin table",
+			    images->items[i], version);
+			return (1);
+		}
+	}
+	return (0);
+}
+
+/*
  * The result of the install.  Only the files that are really in the boot
  * directory are told as installed: a run that failed says which files it
  * did not place, and a dry run says what it would place.
@@ -2207,8 +2229,9 @@ nf_cmd_install(struct nf_config *cfg, struct nf_options *opt)
 	struct nf_fetch fetch;
 	struct nf_guard guard;
 	const char *version;
-	char tmpdir[PATH_MAX];
 	int error = 0;
+	int unavailable = 0;
+	int rc;
 
 	memset(&pin, 0, sizeof(pin));
 	memset(&boot, 0, sizeof(boot));
@@ -2216,7 +2239,6 @@ nf_cmd_install(struct nf_config *cfg, struct nf_options *opt)
 	nf_strlist_init(&placed);
 	nf_strlist_init(&failed);
 	nf_fetch_init(&fetch);
-	tmpdir[0] = '\0';
 	if (!opt->all && opt->image == NULL) {
 		nf_error("install needs --force IMAGE or --all");
 		nf_usage();
@@ -2227,8 +2249,7 @@ nf_cmd_install(struct nf_config *cfg, struct nf_options *opt)
 		return (NF_EXIT_ERROR);
 	}
 	if (nf_guard_open(&guard, cfg->dryrun) != 0) {
-		nf_guard_failed(&guard);
-		return (NF_EXIT_ERROR);
+		return (nf_guard_failed(&guard));
 	}
 	if (!nf_guard_allows(&guard)) {
 		nf_guard_close(&guard);
@@ -2243,21 +2264,18 @@ nf_cmd_install(struct nf_config *cfg, struct nf_options *opt)
 		return (NF_EXIT_ERROR);
 	}
 	/*
-	 * The dry run fetches the files into a directory of its own and
-	 * checks them there: it fails in the same way as the run that
-	 * follows it, and it places nothing.
+	 * A dry run fetches nothing and reads no mirror: it checks that the
+	 * names are in the pin table and says what it would place.
 	 */
 	if (cfg->dryrun) {
-		if (nf_fetch_tmpdir(tmpdir, sizeof(tmpdir)) != 0) {
-			nf_error("cannot make a directory for the files: %s",
-			    strerror(errno));
+		error = nf_install_check_pins(&pin, version, &images);
+	} else {
+		rc = nf_fetch_get(&fetch, cfg->mirror, version, &pin, &images,
+		    cfg->boot);
+		if (rc != NF_FETCH_OK) {
 			error = 1;
+			unavailable = (rc == NF_FETCH_UNAVAILABLE);
 		}
-	}
-	if (error == 0) {
-		if (nf_fetch_get(&fetch, cfg->mirror, version, &pin, &images,
-		    cfg->dryrun ? tmpdir : cfg->boot) != 0)
-			error = 1;
 	}
 	if (error == 0 && !cfg->dryrun) {
 		if (!nf_guard_still_unloaded(&guard))
@@ -2265,7 +2283,6 @@ nf_cmd_install(struct nf_config *cfg, struct nf_options *opt)
 		else if (nf_images_commit(&boot, &fetch, 1, &placed) != 0)
 			error = 1;
 	}
-	nf_fetch_rmdir(tmpdir);
 	nf_fetch_free(&fetch);
 	nf_install_failed(&images, &placed, &failed, cfg->dryrun);
 	if (cfg->json)
@@ -2291,7 +2308,7 @@ nf_cmd_install(struct nf_config *cfg, struct nf_options *opt)
 	nf_boot_free(&boot);
 	nf_pin_free(&pin);
 	nf_guard_close(&guard);
-	return (error ? nf_fetch_exit() : NF_EXIT_OK);
+	return (error ? nf_fetch_exit(unavailable) : NF_EXIT_OK);
 }
 
 /* ---------------------------------------------------------------- remove */
@@ -2374,8 +2391,7 @@ nf_cmd_remove(struct nf_config *cfg, struct nf_options *opt)
 		return (NF_EXIT_ERROR);
 	}
 	if (nf_guard_open(&guard, cfg->dryrun) != 0) {
-		nf_guard_failed(&guard);
-		return (NF_EXIT_ERROR);
+		return (nf_guard_failed(&guard));
 	}
 	if (!nf_guard_allows(&guard)) {
 		nf_guard_close(&guard);
@@ -2489,8 +2505,7 @@ nf_cmd_clean(struct nf_config *cfg, struct nf_options *opt)
 
 	(void)opt;
 	if (nf_guard_open(&guard, cfg->dryrun) != 0) {
-		nf_guard_failed(&guard);
-		return (NF_EXIT_ERROR);
+		return (nf_guard_failed(&guard));
 	}
 	if (!nf_guard_allows(&guard)) {
 		nf_guard_close(&guard);
@@ -2618,15 +2633,84 @@ nf_usage(void)
 }
 
 /*
- * One option of the command line: a flag that is set, or a value that is
- * taken from the argument behind it.
+ * The options of the command line, in one table: the name as it is
+ * written, the bit that records that it was used, and whether it takes a
+ * value from the argument behind it.  The refusal of an option names it
+ * from this table too.  Where the flag or the value is kept is decided by
+ * the bit, in nf_option_target().
  */
 struct nf_option {
 	const char *name;
-	int *flag;
-	const char **value;
 	unsigned bit;
+	int takes_value;
 };
+
+static const struct nf_option nf_option_table[] = {
+	{ "-n", NF_OPT_DRYRUN, 0 },
+	{ "--no-delete", NF_OPT_NO_DELETE, 0 },
+	{ "--keep-versions", NF_OPT_KEEP_VERSIONS, 0 },
+	{ "--expect-card", NF_OPT_EXPECT_CARD, 0 },
+	{ "--cards", NF_OPT_CARDS, 0 },
+	{ "--supported", NF_OPT_SUPPORTED, 0 },
+	{ "--all", NF_OPT_ALL, 0 },
+	{ "--force", NF_OPT_FORCE, 1 },
+	{ "--driver-version", NF_OPT_DRIVER, 1 },
+	{ "--from", NF_OPT_FROM, 1 },
+};
+
+#define	NF_OPTION_COUNT	(sizeof(nf_option_table) / sizeof(nf_option_table[0]))
+
+/* The flag a bit sets, or NULL for an option that takes a value. */
+static int *
+nf_option_flag(unsigned bit, struct nf_options *opt, struct nf_config *cfg)
+{
+	switch (bit) {
+	case NF_OPT_DRYRUN:
+		return (&cfg->dryrun);
+	case NF_OPT_NO_DELETE:
+		return (&opt->no_delete);
+	case NF_OPT_KEEP_VERSIONS:
+		return (&opt->keep_versions);
+	case NF_OPT_EXPECT_CARD:
+		return (&opt->expect_card);
+	case NF_OPT_CARDS:
+		return (&opt->cards);
+	case NF_OPT_SUPPORTED:
+		return (&opt->supported);
+	case NF_OPT_ALL:
+		return (&opt->all);
+	default:
+		return (NULL);
+	}
+}
+
+/* The value a bit takes, or NULL for a flag. */
+static const char **
+nf_option_value(unsigned bit, struct nf_options *opt)
+{
+	switch (bit) {
+	case NF_OPT_FORCE:
+		return (&opt->image);
+	case NF_OPT_DRIVER:
+		return (&opt->driver);
+	case NF_OPT_FROM:
+		return (&opt->from);
+	default:
+		return (NULL);
+	}
+}
+
+static const struct nf_option *
+nf_option_find(const char *name)
+{
+	size_t i;
+
+	for (i = 0; i < NF_OPTION_COUNT; i++) {
+		if (strcmp(nf_option_table[i].name, name) == 0)
+			return (&nf_option_table[i]);
+	}
+	return (NULL);
+}
 
 /*
  * One command of the tool: the options it understands and whether it
@@ -2640,18 +2724,6 @@ struct nf_command {
 	unsigned allowed;
 	int takes_word;
 };
-
-static const struct nf_option *
-nf_option_find(const struct nf_option *options, size_t n, const char *name)
-{
-	size_t i;
-
-	for (i = 0; i < n; i++) {
-		if (strcmp(options[i].name, name) == 0)
-			return (&options[i]);
-	}
-	return (NULL);
-}
 
 /*
  * Read the options of the command line.  The options are the ones of
@@ -2669,39 +2741,36 @@ static int
 nf_parse_options(int argc, char **argv, struct nf_options *opt,
     struct nf_config *cfg)
 {
-	struct nf_option options[] = {
-		{ "-n", &cfg->dryrun, NULL, NF_OPT_DRYRUN },
-		{ "--no-delete", &opt->no_delete, NULL, NF_OPT_NO_DELETE },
-		{ "--keep-versions", &opt->keep_versions, NULL,
-		    NF_OPT_KEEP_VERSIONS },
-		{ "--expect-card", &opt->expect_card, NULL,
-		    NF_OPT_EXPECT_CARD },
-		{ "--cards", &opt->cards, NULL, NF_OPT_CARDS },
-		{ "--supported", &opt->supported, NULL, NF_OPT_SUPPORTED },
-		{ "--all", &opt->all, NULL, NF_OPT_ALL },
-		{ "--force", NULL, &opt->image, NF_OPT_FORCE },
-		{ "--driver-version", NULL, &opt->driver, NF_OPT_DRIVER },
-		{ "--from", NULL, &opt->from, NF_OPT_FROM },
-	};
 	const struct nf_option *o;
 	const char *arg;
 	size_t i;
 
 	for (i = 2; i < (size_t)argc; i++) {
 		arg = argv[i];
-		o = nf_option_find(options,
-		    sizeof(options) / sizeof(options[0]), arg);
+		o = nf_option_find(arg);
 		if (o != NULL) {
 			opt->used |= o->bit;
-			if (o->flag != NULL) {
-				*o->flag = 1;
+			if (!o->takes_value) {
+				int *flag = nf_option_flag(o->bit, opt, cfg);
+
+				if (flag == NULL) {
+					nf_error("internal error: %s has no "
+					    "flag", o->name);
+					return (NF_EXIT_ERROR);
+				}
+				*flag = 1;
 				continue;
 			}
 			if (i + 1 >= (size_t)argc) {
 				nf_usage();
 				return (NF_EXIT_USAGE);
 			}
-			*o->value = argv[++i];
+			if (nf_option_value(o->bit, opt) == NULL) {
+				nf_error("internal error: %s has no value",
+				    o->name);
+				return (NF_EXIT_ERROR);
+			}
+			*nf_option_value(o->bit, opt) = argv[++i];
 			continue;
 		}
 		if (strcmp(arg, "--version") == 0) {
@@ -2741,26 +2810,11 @@ nf_parse_options(int argc, char **argv, struct nf_options *opt,
 static const char *
 nf_option_name(unsigned bit)
 {
-	static const struct {
-		unsigned bit;
-		const char *name;
-	} names[] = {
-		{ NF_OPT_DRYRUN, "-n" },
-		{ NF_OPT_NO_DELETE, "--no-delete" },
-		{ NF_OPT_KEEP_VERSIONS, "--keep-versions" },
-		{ NF_OPT_EXPECT_CARD, "--expect-card" },
-		{ NF_OPT_CARDS, "--cards" },
-		{ NF_OPT_SUPPORTED, "--supported" },
-		{ NF_OPT_ALL, "--all" },
-		{ NF_OPT_FORCE, "--force" },
-		{ NF_OPT_DRIVER, "--driver-version" },
-		{ NF_OPT_FROM, "--from" },
-	};
 	size_t i;
 
-	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
-		if (names[i].bit == bit)
-			return (names[i].name);
+	for (i = 0; i < NF_OPTION_COUNT; i++) {
+		if (nf_option_table[i].bit == bit)
+			return (nf_option_table[i].name);
 	}
 	return ("?");
 }

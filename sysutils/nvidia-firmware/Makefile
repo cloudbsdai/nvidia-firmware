@@ -4,7 +4,7 @@ PORTNAME=	nvidia-firmware
 # are never the version of the package.
 DISTVERSION=	2026.11.26
 CATEGORIES=	sysutils
-MAINTAINER=	mark@revytechinc.com
+MAINTAINER=	mark@cloudbsd.org
 COMMENT=	Fetch and place the NVIDIA GSP firmware the adapters need
 WWW=		https://www.nvidia.com
 
@@ -115,7 +115,6 @@ export NF_PREFIX=${PREFIX}
 export NF_DISTVERSION=${DISTVERSION}
 export NF_WRKDIR=${WRKDIR}
 export NF_WRKSRC=${WRKSRC}
-export NF_DISTDIR=${_DISTDIR}
 export NF_FILESDIR=${FILESDIR}
 export NF_CURDIR=${.CURDIR}
 export NF_FW_DATA_DIR=${FW_DATA_DIR}

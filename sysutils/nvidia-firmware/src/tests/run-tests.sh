@@ -136,6 +136,9 @@ run_tool() {
 	    NVIDIA_FIRMWARE_MIRROR="${MIRROR}" \
 	    NVIDIA_FIRMWARE_TEST_URLBASE="${NVIDIA_FIRMWARE_TEST_URLBASE:-}" \
 	    NVIDIA_FIRMWARE_TEST_NO_PROGRAM="${NVIDIA_FIRMWARE_TEST_NO_PROGRAM:-}" \
+	    NVIDIA_FIRMWARE_TEST_ARCH="${NVIDIA_FIRMWARE_TEST_ARCH:-}" \
+	    NVIDIA_FIRMWARE_TEST_URLLOG="${NVIDIA_FIRMWARE_TEST_URLLOG:-}" \
+	    NVIDIA_FIRMWARE_TEST_WRITE_FAIL="${NVIDIA_FIRMWARE_TEST_WRITE_FAIL:-}" \
 	    "${BIN}" "$@"
 }
 
@@ -1362,8 +1365,8 @@ check_no_temp_file() {
 
 # --------------------------------------------------------------- test 36
 # Every file is checked before the boot directory is changed.  A check
-# that fails leaves the boot directory as it was, and the dry run fails in
-# the same way as the run that follows it.
+# that fails leaves the boot directory as it was.  The dry run fetches
+# nothing and checks nothing of the files.
 test_integrity_before_change() {
 	new_root
 	printf '0x2204\n' > "${PCIFILE}"
@@ -1391,11 +1394,11 @@ test_integrity_before_change() {
 		fail "integrity: the inventory was written although the check failed"
 		return
 	fi
-	# The dry run has to fail in the same way.
+	# The dry run fetches nothing, so it reads no file and does not fail.
 	out=$(run_tool detect -n 2>&1)
 	rc=$?
-	if [ ${rc} -eq 0 ]; then
-		fail "integrity: the dry run did not fail" "${out}"
+	if [ ${rc} -ne 0 ]; then
+		fail "integrity: the dry run fetched" "exit ${rc}" "${out}"
 		return
 	fi
 	if [ -e "${BOOT}/gsp_ga10x.bin" ] || [ -e "${BOOT}/SHA256SUMS" ]; then
@@ -2364,28 +2367,7 @@ test_install_foreign_file() {
 test_install_dry_run() {
 	new_root
 	printf '0x2204\n' > "${PCIFILE}"
-	# The file of the mirror is not the file that is pinned.
-	sed -e 's/^firmware/FIRMWARE/' \
-	    "${MIRROR}/620.73.04/gsp_ga10x.bin" > "${WORK}/tampered"
-	mv "${WORK}/tampered" "${MIRROR}/620.73.04/gsp_ga10x.bin"
-	out=$(run_tool install --all -n 2>&1)
-	rc=$?
-	if [ ${rc} -eq 0 ]; then
-		fail "install dry run: the dry run did not fail" "${out}"
-		return
-	fi
-	if printf '%s\n' "${out}" | grep -q '^installed: '; then
-		fail "install dry run: the dry run says that a file was installed" \
-		    "${out}"
-		return
-	fi
-	if [ -e "${BOOT}" ]; then
-		fail "install dry run: the boot directory was made" "${out}"
-		return
-	fi
-	# The file is whole again: the dry run says what it would do.
-	printf 'firmware 620.73.04 gsp_ga10x\n' \
-	    > "${MIRROR}/620.73.04/gsp_ga10x.bin"
+	# The dry run says what it would do; it reads no file.
 	out=$(run_tool install --all -n 2>&1)
 	rc=$?
 	if [ ${rc} -ne 0 ]; then
@@ -2405,7 +2387,7 @@ test_install_dry_run() {
 		fail "install dry run: the boot directory was made" "${out}"
 		return
 	fi
-	ok "the dry run of the install checks the files and places nothing"
+	ok "the dry run of the install says what it would place and places nothing"
 }
 
 # --------------------------------------------------------------- test 62
@@ -3795,6 +3777,386 @@ test_release_member_count() {
 	ok "a release of hundreds of members is read and one of thousands is refused"
 }
 
+# ================================================== the HOLD fixes, round 10
+
+# A release of 620.73.04 whose gsp_ga10x.bin is $2 bytes bigger than the
+# pin, in the directory $1 (the layout of a mirror: the tarball itself).
+make_oversize_release() {
+	_release=NVIDIA-FreeBSD-x86_64-620.73.04
+	rm -rf "${WORK}/big-src"
+	mkdir -p "${WORK}/big-src/${_release}/firmware" "$1"
+	cp "${MIRROR}/620.73.04/gsp_ga10x.bin" \
+	    "${WORK}/big-src/${_release}/firmware/gsp_ga10x.bin"
+	dd if=/dev/zero bs=1 count="$2" 2>/dev/null \
+	    >> "${WORK}/big-src/${_release}/firmware/gsp_ga10x.bin"
+	(cd "${WORK}/big-src" && tar -cJf "$1/${_release}.tar.xz" "${_release}")
+}
+
+# ---------------------------------------------------------------- r10 1
+# The release and the address come from the architecture of the machine:
+# amd64, arm64 and aarch64 are known, any other architecture is refused
+# with a message that names it, and nothing is fetched for it.
+test_architectures() {
+	new_root
+	printf '0x2204\n' > "${PCIFILE}"
+	make_www "${ROOT}/www"
+	for arch in amd64 arm64 aarch64; do
+		rm -f "${ROOT}/urls"
+		out=$(NVIDIA_FIRMWARE_TEST_ARCH=${arch} \
+		    NVIDIA_FIRMWARE_TEST_URLLOG="${ROOT}/urls" \
+		    run_download "file://${ROOT}/www" fetch 2>&1)
+		rc=$?
+		if [ ${rc} -ne 0 ]; then
+			fail "arch: the fetch for ${arch} failed" "exit ${rc}" "${out}"
+			return
+		fi
+		want="https://download.nvidia.com/XFree86/FreeBSD-x86_64/620.73.04/NVIDIA-FreeBSD-x86_64-620.73.04.tar.xz"
+		if [ "$(cat "${ROOT}/urls" 2>/dev/null)" != "${want}" ]; then
+			fail "arch: the address for ${arch} is not the release" \
+			    "want: ${want}" "got:  $(cat "${ROOT}/urls" 2>&1)"
+			return
+		fi
+		rm -rf "${BOOT}"
+	done
+	# A release in a mirror is found under the same name on arm64.
+	mkdir -p "${ROOT}/release-mirror"
+	cp "${ROOT}/www/620.73.04/"*.tar.xz "${ROOT}/release-mirror/"
+	out=$(NVIDIA_FIRMWARE_TEST_ARCH=arm64 MIRROR="${ROOT}/release-mirror" \
+	    run_tool fetch 2>&1)
+	rc=$?
+	if [ ${rc} -ne 0 ] || ! exists "${BOOT}/gsp_ga10x.bin"; then
+		fail "arch: the release of a mirror was not used on arm64" \
+		    "exit ${rc}" "${out}"
+		return
+	fi
+	rm -rf "${BOOT}"
+	rm -f "${ROOT}/urls"
+	for arch in riscv64 powerpc64le i386 x86_64; do
+		out=$(NVIDIA_FIRMWARE_TEST_ARCH=${arch} \
+		    NVIDIA_FIRMWARE_TEST_URLLOG="${ROOT}/urls" \
+		    run_download "file://${ROOT}/www" fetch 2>&1)
+		rc=$?
+		if [ ${rc} -ne 3 ]; then
+			fail "arch: ${arch} gave status ${rc}, not 3" "${out}"
+			return
+		fi
+		case "${out}" in
+		*"no release"*"${arch}"*"--from"*) ;;
+		*)
+			fail "arch: the refusal of ${arch} does not name it" \
+			    "and the way out" "${out}"
+			return
+			;;
+		esac
+		if [ -s "${ROOT}/urls" ] || exists "${BOOT}/gsp_ga10x.bin"; then
+			fail "arch: something was fetched for ${arch}"
+			return
+		fi
+		# A directory of the user is the way out on that machine.
+		out=$(NVIDIA_FIRMWARE_TEST_ARCH=${arch} \
+		    MIRROR="${ROOT}/release-mirror" run_tool fetch 2>&1)
+		rc=$?
+		if [ ${rc} -ne 0 ] || ! exists "${BOOT}/gsp_ga10x.bin"; then
+			fail "arch: --from does not work on ${arch}" "exit ${rc}" \
+			    "${out}"
+			return
+		fi
+		rm -rf "${BOOT}" "${ROOT}/urls"
+	done
+	ok "the release is chosen by the architecture and an unknown one is refused by name"
+}
+
+# ---------------------------------------------------------------- r10 2
+# Only "the firmware cannot be had" is status 3.  A release member that is
+# bigger than the pin, a write that fails, a release that cannot be read
+# and a pin mismatch are status 1.
+test_failure_status() {
+	new_root
+	printf '0x2204\n' > "${PCIFILE}"
+	make_oversize_release "${ROOT}/big-mirror" 4096
+	out=$(MIRROR="${ROOT}/big-mirror" run_tool fetch 2>&1)
+	rc=$?
+	if [ ${rc} -ne 1 ]; then
+		fail "status: a member bigger than the pin is ${rc}, not 1" "${out}"
+		return
+	fi
+	case "${out}" in
+	*"bigger than the size the pin table gives"*) ;;
+	*)
+		fail "status: the size cap is not named" "${out}"
+		return
+		;;
+	esac
+	make_www "${ROOT}/www"
+	out=$(NVIDIA_FIRMWARE_TEST_WRITE_FAIL=1 run_download \
+	    "file://${ROOT}/www" fetch 2>&1)
+	rc=$?
+	if [ ${rc} -ne 1 ]; then
+		fail "status: a write error is ${rc}, not 1" "${out}"
+		return
+	fi
+	mkdir -p "${ROOT}/junk-mirror"
+	printf 'this is not an archive\n' \
+	    > "${ROOT}/junk-mirror/NVIDIA-FreeBSD-x86_64-620.73.04.tar.xz"
+	out=$(MIRROR="${ROOT}/junk-mirror" run_tool fetch 2>&1)
+	rc=$?
+	if [ ${rc} -ne 1 ]; then
+		fail "status: a release that cannot be read is ${rc}, not 1" "${out}"
+		return
+	fi
+	# A release that does not hold the image: the mirror lacks the file.
+	mkdir -p "${WORK}/thin-src/NVIDIA-FreeBSD-x86_64-620.73.04/firmware" \
+	    "${ROOT}/thin-mirror"
+	: > "${WORK}/thin-src/NVIDIA-FreeBSD-x86_64-620.73.04/firmware/other.bin"
+	(cd "${WORK}/thin-src" && tar -cJf \
+	    "${ROOT}/thin-mirror/NVIDIA-FreeBSD-x86_64-620.73.04.tar.xz" \
+	    NVIDIA-FreeBSD-x86_64-620.73.04)
+	out=$(MIRROR="${ROOT}/thin-mirror" run_tool fetch 2>&1)
+	rc=$?
+	if [ ${rc} -ne 3 ]; then
+		fail "status: a release without the image is ${rc}, not 3" "${out}"
+		return
+	fi
+	printf 'tampered\n' > "${MIRROR}/620.73.04/gsp_ga10x.bin"
+	out=$(run_tool fetch 2>&1)
+	rc=$?
+	if [ ${rc} -ne 1 ]; then
+		fail "status: a pin mismatch is ${rc}, not 1" "${out}"
+		return
+	fi
+	if exists "${BOOT}/gsp_ga10x.bin"; then
+		fail "status: a file was placed after a failure"
+		return
+	fi
+	ok "only a firmware that cannot be had is status 3; every other failure is 1"
+}
+
+# ---------------------------------------------------------------- r10 3
+# A held lock is its own status (4), and the package installation goes on
+# on it: the package is good, another run of the tool is at work.
+test_lock_status() {
+	new_root
+	printf '0x2204\n' > "${PCIFILE}"
+	LOCK=${WORK}/nvidia-firmware.lock
+	: > "${LOCK}"
+	rm -f "${WORK}/lock.out"
+	python3 -I -c '
+import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDWR)
+fcntl.lockf(fd, fcntl.LOCK_EX)
+sys.stdout.write("locked\n")
+sys.stdout.flush()
+time.sleep(60)
+' "${LOCK}" > "${WORK}/lock.out" 2>&1 &
+	holder=$!
+	i=0
+	while [ ! -s "${WORK}/lock.out" ] && [ ${i} -lt 100 ]; do
+		sleep 0.1
+		i=$((i + 1))
+	done
+	if [ ! -s "${WORK}/lock.out" ]; then
+		kill "${holder}" 2>/dev/null
+		fail "lock status: the lock of the test was not taken"
+		return
+	fi
+	for cmd in fetch detect clean "install --all" "remove gsp_ga10x.bin"; do
+		# shellcheck disable=SC2086
+		out=$(run_tool ${cmd} 2>&1)
+		rc=$?
+		if [ ${rc} -ne 4 ]; then
+			kill "${holder}" 2>/dev/null
+			wait "${holder}" 2>/dev/null
+			fail "lock status: '${cmd}' gave ${rc}, not 4" "${out}"
+			return
+		fi
+	done
+	kill "${holder}" 2>/dev/null
+	wait "${holder}" 2>/dev/null
+	mkdir -p "${WORK}/lockdir"
+	out=$(NF_TEST_LOCK="${WORK}/lockdir" run_tool fetch 2>&1)
+	rc=$?
+	if [ ${rc} -ne 1 ]; then
+		fail "lock status: a lock that cannot be opened is ${rc}, not 1" \
+		    "${out}"
+		return
+	fi
+	out=$(pkg_install_with_status 4)
+	rc=$?
+	if [ ${rc} -ne 0 ]; then
+		fail "lock status: the installation failed on a held lock" \
+		    "exit ${rc}" "${out}"
+		return
+	fi
+	case "${out}" in
+	*"lock"*"fetch"*) ;;
+	*)
+		fail "lock status: the installation does not say what to do" \
+		    "${out}"
+		return
+		;;
+	esac
+	ok "a held lock is status 4 and does not fail the installation of the package"
+}
+
+# ---------------------------------------------------------------- r10 4
+# A dry run fetches nothing: no address is asked for, no mirror is read,
+# no directory is made, and it says what it would place.
+test_dry_run_fetches_nothing() {
+	new_root
+	printf '0x2204\n' > "${PCIFILE}"
+	make_www "${ROOT}/www"
+	printf 'tampered\n' > "${MIRROR}/620.73.04/gsp_ga10x.bin"
+	before=$(ls -A /var/tmp | grep -c '^nvidia-firmware\.')
+	for cmd in "detect -n" "fetch -n" "install --all -n"; do
+		rm -f "${ROOT}/urls"
+		# shellcheck disable=SC2086
+		out=$(NVIDIA_FIRMWARE_TEST_URLLOG="${ROOT}/urls" \
+		    run_download "file://${ROOT}/nowhere" ${cmd} 2>&1)
+		rc=$?
+		if [ ${rc} -ne 0 ]; then
+			fail "dry run: '${cmd}' failed" "exit ${rc}" "${out}"
+			return
+		fi
+		case "${out}" in
+		*"gsp_ga10x.bin"*) ;;
+		*)
+			fail "dry run: '${cmd}' does not name the file" "${out}"
+			return
+			;;
+		esac
+		if [ -s "${ROOT}/urls" ]; then
+			fail "dry run: '${cmd}' asked for an address" \
+			    "$(cat "${ROOT}/urls")"
+			return
+		fi
+		# shellcheck disable=SC2086
+		out=$(MIRROR="${ROOT}/no-such-mirror" run_tool ${cmd} 2>&1)
+		rc=$?
+		if [ ${rc} -ne 0 ]; then
+			fail "dry run: '${cmd}' needs the mirror" "exit ${rc}" "${out}"
+			return
+		fi
+	done
+	after=$(ls -A /var/tmp | grep -c '^nvidia-firmware\.')
+	if [ "${before}" != "${after}" ]; then
+		fail "dry run: a directory was left in /var/tmp"
+		return
+	fi
+	if [ -e "${BOOT}" ]; then
+		fail "dry run: the boot directory was made"
+		return
+	fi
+	out=$(run_tool install -n --force nosuch.bin 2>&1)
+	rc=$?
+	if [ ${rc} -eq 0 ]; then
+		fail "dry run: an image that is not pinned was accepted" "${out}"
+		return
+	fi
+	if grep -q 'dry run fetches the' "${MANPAGE}"; then
+		fail "dry run: the manual page says that a dry run fetches"
+		return
+	fi
+	ok "a dry run fetches nothing and still says what it would place"
+}
+
+# ---------------------------------------------------------------- r10 5
+# The generators share one temporary-file helper and stop on a signal.
+test_generator_helper() {
+	new_case
+	gen=${WORK}/genhelper
+	for f in embed-families.sh embed-paths.sh embed-version.sh nf-stale.sh; do
+		if grep -q 'mktemp' "${SRCDIR}/${f}"; then
+			fail "helper: ${f} makes its own temporary file"
+			return
+		fi
+		if ! grep -q 'nf-gen.sh' "${SRCDIR}/${f}"; then
+			fail "helper: ${f} does not use nf-gen.sh"
+			return
+		fi
+	done
+	for sig in TERM INT HUP; do
+		rm -rf "${gen}"
+		mkdir -p "${gen}"
+		out=$(sh -c '
+			. "$1/nf-gen.sh"
+			nf_gen_begin "$2/out.h"
+			echo partial > "${nf_gen_tmp}"
+			kill -'"${sig}"' $$
+			echo AFTER
+		' sh "${SRCDIR}" "${gen}" 2>&1)
+		case "${out}" in
+		*AFTER*)
+			fail "helper: the script went on after SIG${sig}" "${out}"
+			return
+			;;
+		esac
+		if [ -n "$(ls -A "${gen}")" ]; then
+			fail "helper: SIG${sig} left a file" "$(ls -A "${gen}")"
+			return
+		fi
+	done
+	if sh -c '. "$1/nf-gen.sh"; nf_gen_begin "$2/nodir/out.h"' sh \
+	    "${SRCDIR}" "${gen}" >/dev/null 2>&1; then
+		fail "helper: a header in a directory that is not there was begun"
+		return
+	fi
+	ok "the generators share one temporary-file helper that stops on a signal"
+}
+
+# ---------------------------------------------------------------- r10 6
+# --dist-dir does nothing any more and is not an option of preflight.sh.
+test_no_dist_dir() {
+	new_case
+	out=$(sh "${SRCDIR}/../../../preflight.sh" --dist-dir /x 2>&1)
+	rc=$?
+	if [ ${rc} -ne 2 ]; then
+		fail "dist-dir: --dist-dir gave ${rc}, not 2" "${out}"
+		return
+	fi
+	case "${out}" in
+	*"unknown option --dist-dir"*) ;;
+	*)
+		fail "dist-dir: the refusal does not name the option" "${out}"
+		return
+		;;
+	esac
+	if grep -n 'NF_DISTDIR\|dist-dir\|dist_dir' \
+	    "${SRCDIR}/../../../Makefile" "${SRCDIR}/../../../preflight.sh" \
+	    "${SRCDIR}/../Makefile" "${SRCDIR}/../../../README.md" \
+	    >/dev/null 2>&1; then
+		fail "dist-dir: a trace of --dist-dir is left"
+		return
+	fi
+	ok "--dist-dir and NF_DISTDIR are gone"
+}
+
+# ---------------------------------------------------------------- r10 7
+# The names of the options in a refusal come from the option table: every
+# option is named as it is written.
+test_option_names() {
+	new_root
+	for opt in "-n" "--no-delete" "--keep-versions" "--expect-card" \
+	    "--cards" "--supported" "--all" "--force x" "--driver-version 1.2" \
+	    "--from /x"; do
+		name=${opt%% *}
+		# shellcheck disable=SC2086
+		out=$(run_tool status ${opt} 2>&1)
+		rc=$?
+		if [ ${rc} -ne 2 ]; then
+			fail "option names: 'status ${opt}' gave ${rc}, not 2" "${out}"
+			return
+		fi
+		case "${out}" in
+		*": ${name} is not an option of status"*) ;;
+		*)
+			fail "option names: ${name} is not named" "${out}"
+			return
+			;;
+		esac
+	done
+	ok "every refused option is named as it is written"
+}
+
 test_two_families
 test_cards_gone
 test_empty_directory_removed
@@ -3894,6 +4256,13 @@ test_generators
 test_rebuild_new_version
 test_stale_products
 test_release_member_count
+test_architectures
+test_failure_status
+test_lock_status
+test_dry_run_fetches_nothing
+test_generator_helper
+test_no_dist_dir
+test_option_names
 
 # Every case is numbered once and says ok or not ok once: the numbers of
 # the TAP lines are 1 to N without a hole and without a repeat.

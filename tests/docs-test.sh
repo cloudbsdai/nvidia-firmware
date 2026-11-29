@@ -593,7 +593,10 @@ new_case
 offenders=
 while IFS= read -r file; do
 	[ -f "${file}" ] || continue
-	found=$(grep -niE "${INTERNAL_WORD_PATTERN}" "${file}" 2>/dev/null)
+	# The MAINTAINER line of a port is the contact address of the maker
+	# of the package, an address Mark chose; any other line is checked.
+	found=$(grep -niE "${INTERNAL_WORD_PATTERN}" "${file}" 2>/dev/null | \
+	    grep -vE '^[0-9]+:MAINTAINER=[[:space:]]*mark@cloudbsd\.org$')
 	[ -n "${found}" ] || continue
 	offenders="${offenders}${file}:
 ${found}

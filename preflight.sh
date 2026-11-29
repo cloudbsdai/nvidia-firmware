@@ -7,7 +7,7 @@
 # preflight.sh -- what the build of this tree needs before it starts.
 #
 # Usage: sh preflight.sh [--json] [--purpose NAME] [--missing-packages]
-#                        [--ports-dir DIR] [--port-dir DIR] [--dist-dir DIR]
+#                        [--ports-dir DIR] [--port-dir DIR]
 #
 # The items that are checked are the ones this port needs: the make that
 # reads a port Makefile (bmake), GNU make (the lint of the root Makefile
@@ -26,7 +26,7 @@ set -u
 usage() {
 	cat <<EOF
 usage: sh preflight.sh [--json] [--purpose NAME] [--missing-packages]
-                       [--ports-dir DIR] [--port-dir DIR] [--dist-dir DIR]
+                       [--ports-dir DIR] [--port-dir DIR]
 reports what the build of this tree needs before it starts
   --json               write the machine-readable contract
   --purpose NAME       the purpose of the repository, in the contract
@@ -39,7 +39,6 @@ packages_only=0
 purpose=
 ports_dir=${PORTSDIR:-/usr/ports}
 port_dir=${PORTDIR:-sysutils/nvidia-firmware}
-dist_dir=${DISTDIR:-}
 
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -67,14 +66,6 @@ while [ $# -gt 0 ]; do
 			exit 2
 		fi
 		port_dir=$2
-		shift
-		;;
-	--dist-dir)
-		if [ $# -lt 2 ]; then
-			printf '%s\n' "preflight.sh: --dist-dir needs a directory" >&2
-			exit 2
-		fi
-		dist_dir=$2
 		shift
 		;;
 	-h|--help)
@@ -263,7 +254,6 @@ if [ "$json" = 1 ]; then
 	printf '    "cwd": "%s",\n' "`json_escape \"$cwd\"`"
 	printf '    "ports_dir": "%s",\n' "`json_escape \"$ports_dir\"`"
 	printf '    "port_dir": "%s",\n' "`json_escape \"$port_dir\"`"
-	printf '    "dist_dir": "%s",\n' "`json_escape \"$dist_dir\"`"
 	printf '    "checked": %s\n' "$idx"
 	printf '  },\n'
 	printf '  "status": ['

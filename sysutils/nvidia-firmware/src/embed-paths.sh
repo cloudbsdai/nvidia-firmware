@@ -46,12 +46,11 @@ esac
 # and the double quote.
 escaped=$(printf '%s' "${dir}" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
 
-# The header is written into a file whose name cannot be guessed and moved
-# over the real one when it differs, so that a link in the build directory
-# is never written through and a header that did not change keeps its time
-# (the objects are not made again for nothing).
-tmp=$(mktemp "${out}.XXXXXX") || exit 1
-trap 'rm -f "${tmp}"' EXIT HUP INT TERM
+# The header is written through the helper of the generators: a file whose
+# name cannot be guessed, moved over the real one only when it differs.
+. "$(dirname "$0")/nf-gen.sh"
+nf_gen_begin "${out}"
+tmp=${nf_gen_tmp}
 
 {
 	echo "/*"
@@ -61,12 +60,6 @@ trap 'rm -f "${tmp}"' EXIT HUP INT TERM
 	echo "#define NF_DATA_DIR \"${escaped}\""
 } > "${tmp}"
 
-chmod 644 "${tmp}"
-if [ -f "${out}" ] && cmp -s "${tmp}" "${out}"; then
-	rm -f "${tmp}"
-else
-	mv "${tmp}" "${out}"
-fi
-trap - EXIT HUP INT TERM
+nf_gen_end "${out}"
 
 exit 0

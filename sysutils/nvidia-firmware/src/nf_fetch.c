@@ -26,6 +26,7 @@
 
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 
 #include <dirent.h>
@@ -82,11 +83,10 @@ nf_fetch_free(struct nf_fetch *fetch)
 static void nf_fetch_rmtree(const char *);
 
 /*
- * A directory of its own for the files that are fetched but not placed.
- * The caller says what the directory is for when it cannot be made: the
- * template of the path is written down in one place only.
+ * A directory of its own for the release that is fetched.  The template
+ * of the path is written down in one place only.
  */
-int
+static int
 nf_fetch_tmpdir(char *out, size_t size)
 {
 	int n;
@@ -101,35 +101,21 @@ nf_fetch_tmpdir(char *out, size_t size)
 	return (0);
 }
 
-/* Take a directory of the program away. */
-void
-nf_fetch_rmdir(const char *dir)
-{
-	if (dir == NULL || dir[0] == '\0')
-		return;
-	nf_fetch_rmtree(dir);
-}
-
-/*
- * Set when the last call of nf_fetch_get() failed because the firmware
- * could not be had at all (no fetch program, no network, the mirror does
- * not hold it) and not because a file that was had is wrong.  The caller
- * turns it into an exit status of its own.
- */
-static int nf_fetch_is_unavailable;
-
-int
-nf_fetch_unavailable(void)
-{
-	return (nf_fetch_is_unavailable);
-}
-
 /*
  * Run a program and write what it writes on its standard output to a
  * file.  The number of bytes that is written is bounded: a program that
  * writes more than the bound is stopped and the call fails.  A program
  * that writes without end cannot fill the disk of the machine.
+ *
+ * The call tells two failures apart: the program did not do its work
+ * (it could not be run, or it exited with an error: NF_CAP_PROGRAM) and
+ * the capture failed here (the size cap, a write error, no file to write
+ * to: NF_CAP_LOCAL).  Only the first can mean that there is no network.
  */
+#define	NF_CAP_OK	0
+#define	NF_CAP_PROGRAM	(-1)
+#define	NF_CAP_LOCAL	(-2)
+
 static int
 nf_fetch_capture(char *const argv[], const char *out, off_t maxbytes)
 {
@@ -143,12 +129,12 @@ nf_fetch_capture(char *const argv[], const char *out, off_t maxbytes)
 	int error = 0;
 
 	if (pipe(fds) != 0)
-		return (-1);
+		return (NF_CAP_LOCAL);
 	pid = fork();
 	if (pid < 0) {
 		close(fds[0]);
 		close(fds[1]);
-		return (-1);
+		return (NF_CAP_LOCAL);
 	}
 	if (pid == 0) {
 		close(fds[0]);
@@ -162,8 +148,9 @@ nf_fetch_capture(char *const argv[], const char *out, off_t maxbytes)
 	fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0600);
 	if (fd < 0) {
 		close(fds[0]);
+		(void)kill(pid, SIGTERM);
 		(void)waitpid(pid, &status, 0);
-		return (-1);
+		return (NF_CAP_LOCAL);
 	}
 	while ((n = read(fds[0], buf, sizeof(buf))) > 0) {
 		ssize_t off = 0;
@@ -177,6 +164,12 @@ nf_fetch_capture(char *const argv[], const char *out, off_t maxbytes)
 		}
 		while (off < n) {
 			ssize_t w = write(fd, buf + off, (size_t)(n - off));
+
+#ifdef NVIDIA_FIRMWARE_TESTING
+			if (getenv("NVIDIA_FIRMWARE_TEST_WRITE_FAIL") != NULL &&
+			    *getenv("NVIDIA_FIRMWARE_TEST_WRITE_FAIL") != '\0')
+				w = -1;
+#endif
 
 			if (w <= 0) {
 				error = 1;
@@ -195,15 +188,15 @@ nf_fetch_capture(char *const argv[], const char *out, off_t maxbytes)
 	if (error != 0) {
 		(void)kill(pid, SIGTERM);
 		(void)waitpid(pid, &status, 0);
-		return (-1);
+		return (NF_CAP_LOCAL);
 	}
 	while (waitpid(pid, &status, 0) < 0) {
 		if (errno != EINTR)
-			return (-1);
+			return (NF_CAP_PROGRAM);
 	}
 	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-		return (-1);
-	return (0);
+		return (NF_CAP_PROGRAM);
+	return (NF_CAP_OK);
 }
 
 /*
@@ -248,6 +241,128 @@ nf_fetch_program(const char *name, char *out, size_t size)
 }
 
 /*
+ * The state of one run: the release that was fetched and the members it
+ * holds, and whether the failure of the run is "the firmware cannot be
+ * had".
+ */
+struct nf_fetch_ctx {
+	char tmpdir[PATH_MAX];
+	char tarball[PATH_MAX];
+	struct nf_strlist members;
+	char arch[64];
+	int have_release;
+	int unavailable;
+};
+
+/*
+ * The releases NVIDIA publishes, by the architecture of the machine
+ * (uname -m).  The address of a release is
+ *
+ *	https://download.nvidia.com/XFree86/FreeBSD-<arch>/<version>/
+ *	    NVIDIA-FreeBSD-<arch>-<version>.tar.xz
+ *
+ * NVIDIA publishes a FreeBSD release for x86_64 and x86 only; there is no
+ * FreeBSD-aarch64 or FreeBSD-arm64 directory.  The firmware is the same
+ * file on every architecture (the same size and the same hash in the
+ * aarch64 release of the Linux driver), so an arm64 machine takes the
+ * images out of the x86_64 release and checks them against the same pin
+ * table.  When NVIDIA publishes a release of its own for an architecture,
+ * the line of that architecture is the one to change.  An architecture
+ * that is not in the table is refused.
+ */
+static const struct {
+	const char *machine;
+	const char *release_arch;
+} nf_fetch_releases[] = {
+	{ "amd64", "x86_64" },
+	{ "arm64", "x86_64" },
+	{ "aarch64", "x86_64" },
+};
+
+#define	NF_MIRROR_BASE	"https://download.nvidia.com/XFree86/FreeBSD-%s"
+
+/*
+ * The name of a release and of its directory are one format: the tarball
+ * is the directory and ".tar.xz".  The architecture of the release of a
+ * machine that is not in the table, when the release comes from a
+ * directory of the user.
+ */
+#define	NF_RELEASE_DIR_FMT	"NVIDIA-FreeBSD-%s-%s"
+#define	NF_RELEASE_FALLBACK_ARCH	"x86_64"
+
+/* The architecture of the machine; the test build can name another. */
+static int
+nf_fetch_machine(char *out, size_t size)
+{
+	struct utsname un;
+
+#ifdef NVIDIA_FIRMWARE_TESTING
+	const char *test = getenv("NVIDIA_FIRMWARE_TEST_ARCH");
+
+	if (test != NULL && *test != '\0') {
+		snprintf(out, size, "%s", test);
+		return (0);
+	}
+#endif
+	if (uname(&un) != 0)
+		return (-1);
+	snprintf(out, size, "%s", un.machine);
+	return (0);
+}
+
+/* The architecture of the release of this machine, or NULL. */
+static const char *
+nf_fetch_release_arch(const char *machine)
+{
+	size_t i;
+
+	for (i = 0; i < sizeof(nf_fetch_releases) /
+	    sizeof(nf_fetch_releases[0]); i++) {
+		if (strcmp(nf_fetch_releases[i].machine, machine) == 0)
+			return (nf_fetch_releases[i].release_arch);
+	}
+	return (NULL);
+}
+
+/*
+ * Choose the release of this machine.  An architecture without a release
+ * means that the firmware cannot be had here.
+ */
+static int
+nf_fetch_choose(struct nf_fetch_ctx *ctx, int mirror)
+{
+	char machine[SYS_NMLN];
+	const char *release_arch;
+
+	if (nf_fetch_machine(machine, sizeof(machine)) != 0) {
+		fprintf(stderr, "nvidia-firmware: cannot tell the "
+		    "architecture of the machine: %s\n", strerror(errno));
+		return (-1);
+	}
+	release_arch = nf_fetch_release_arch(machine);
+	if (release_arch == NULL) {
+		/*
+		 * A release that was fetched in another way is the same file
+		 * and is checked against the same pin table: a directory given
+		 * with --from is the way out for such a machine.
+		 */
+		if (mirror) {
+			snprintf(ctx->arch, sizeof(ctx->arch), "%s",
+			    NF_RELEASE_FALLBACK_ARCH);
+			return (0);
+		}
+		ctx->unavailable = 1;
+		fprintf(stderr, "nvidia-firmware: NVIDIA has no release for "
+		    "the architecture %s; the firmware cannot be fetched; use "
+		    "--from with a directory that holds the release\n",
+		    machine);
+		return (-1);
+	}
+	snprintf(ctx->arch, sizeof(ctx->arch), "%s", release_arch);
+	return (0);
+}
+
+/*
  * Fetch a file into a file of its own.  The file that is written is the
  * file that is used afterwards.  The file is written through a pipe, so
  * that the number of bytes that is written is bounded: a release that is
@@ -255,13 +370,14 @@ nf_fetch_program(const char *name, char *out, size_t size)
  * the disk of the machine.
  */
 static int
-nf_fetch_download(const char *url, const char *out)
+nf_fetch_download(struct nf_fetch_ctx *ctx, const char *url, const char *out)
 {
 	char fetch[PATH_MAX];
 	char *argv[6];
+	int rc;
 
-	nf_fetch_is_unavailable = 1;
 	if (nf_fetch_program("fetch", fetch, sizeof(fetch)) != 0) {
+		ctx->unavailable = 1;
 		fprintf(stderr, "nvidia-firmware: there is no fetch program "
 		    "on this machine; the firmware cannot be fetched; use "
 		    "--from with a directory that holds it\n");
@@ -273,44 +389,61 @@ nf_fetch_download(const char *url, const char *out)
 	argv[3] = (char *)"-";
 	argv[4] = (char *)url;
 	argv[5] = NULL;
-	if (nf_fetch_capture(argv, out, NF_RELEASE_MAX_BYTES) != 0) {
+	rc = nf_fetch_capture(argv, out, NF_RELEASE_MAX_BYTES);
+	if (rc != NF_CAP_OK) {
+		/* Only a fetch that did not do its work is "no network". */
+		ctx->unavailable = (rc == NF_CAP_PROGRAM);
 		fprintf(stderr, "nvidia-firmware: cannot fetch %s\n", url);
 		return (-1);
 	}
-	nf_fetch_is_unavailable = 0;
 	return (0);
 }
 
 /*
  * Where the releases are fetched from.  The test build can name another
- * base (a file:// URL of the test) in NVIDIA_FIRMWARE_TEST_URLBASE; the
- * installed program always uses the address of NVIDIA.
+ * base (a file:// URL of the test) in NVIDIA_FIRMWARE_TEST_URLBASE, and a
+ * file in NVIDIA_FIRMWARE_TEST_URLLOG that takes the address of NVIDIA the
+ * tool asked for; the installed program always uses the address of NVIDIA.
  */
-static const char *
-nf_fetch_base(void)
+static void
+nf_fetch_url(const char *arch, const char *version, const char *release,
+    char *out, size_t size)
 {
-#ifdef NVIDIA_FIRMWARE_TESTING
-	const char *test;
+	char base[PATH_MAX];
 
-	test = getenv("NVIDIA_FIRMWARE_TEST_URLBASE");
-	if (test != NULL && *test != '\0')
-		return (test);
+	snprintf(base, sizeof(base), NF_MIRROR_BASE, arch);
+#ifdef NVIDIA_FIRMWARE_TESTING
+	{
+		const char *log = getenv("NVIDIA_FIRMWARE_TEST_URLLOG");
+		const char *test = getenv("NVIDIA_FIRMWARE_TEST_URLBASE");
+		FILE *fp;
+
+		if (log != NULL && *log != '\0' &&
+		    (fp = fopen(log, "a")) != NULL) {
+			fprintf(fp, "%s/%s/%s\n", base, version, release);
+			fclose(fp);
+		}
+		if (test != NULL && *test != '\0')
+			snprintf(base, sizeof(base), "%s", test);
+	}
 #endif
-	return (NF_MIRROR_BASE);
+	snprintf(out, size, "%s/%s/%s", base, version, release);
 }
 
 /* The name of the release of a driver version. */
 static void
-nf_fetch_release_name(const char *version, char *out, size_t size)
+nf_fetch_release_name(const char *arch, const char *version, char *out,
+    size_t size)
 {
-	snprintf(out, size, "%s-%s.tar.xz", NF_RELEASE_NAME, version);
+	snprintf(out, size, NF_RELEASE_DIR_FMT ".tar.xz", arch, version);
 }
 
 /* The name of the directory of the release of a driver version. */
 static void
-nf_fetch_release_dir(const char *version, char *out, size_t size)
+nf_fetch_release_dir(const char *arch, const char *version, char *out,
+    size_t size)
 {
-	snprintf(out, size, "%s-%s", NF_RELEASE_NAME, version);
+	snprintf(out, size, NF_RELEASE_DIR_FMT, arch, version);
 }
 
 /* Take a directory and everything in it away. */
@@ -344,24 +477,18 @@ nf_fetch_rmtree(const char *path)
 	rmdir(path);
 }
 
-/*
- * The state of one run: the release that was fetched and the members it
- * holds.
- */
-struct nf_fetch_ctx {
-	char tmpdir[PATH_MAX];
-	char tarball[PATH_MAX];
-	struct nf_strlist members;
-	int have_release;
-};
-
 static void
 nf_fetch_ctx_free(struct nf_fetch_ctx *ctx)
 {
+	int unavailable;
+
 	if (ctx->tmpdir[0] != '\0')
 		nf_fetch_rmtree(ctx->tmpdir);
 	nf_strlist_free(&ctx->members);
+	/* Why the run failed outlives the release that was dropped. */
+	unavailable = ctx->unavailable;
 	memset(ctx, 0, sizeof(*ctx));
+	ctx->unavailable = unavailable;
 }
 
 /*
@@ -407,9 +534,9 @@ nf_fetch_members(struct nf_fetch_ctx *ctx, const char *version)
 	char line[NF_MEMBER_MAX_LEN];
 	FILE *fp;
 
-	nf_fetch_release_dir(version, release, sizeof(release));
+	nf_fetch_release_dir(ctx->arch, version, release, sizeof(release));
 	if (nf_fetch_program("tar", tar, sizeof(tar)) != 0) {
-		nf_fetch_is_unavailable = 1;
+		ctx->unavailable = 1;
 		fprintf(stderr, "nvidia-firmware: there is no tar program on "
 		    "this machine; the release cannot be unpacked\n");
 		return (-1);
@@ -488,8 +615,12 @@ nf_fetch_member_file(struct nf_fetch_ctx *ctx, const char *member,
 	char tar[PATH_MAX];
 	char *argv[7];
 
-	if (nf_fetch_program("tar", tar, sizeof(tar)) != 0)
+	if (nf_fetch_program("tar", tar, sizeof(tar)) != 0) {
+		ctx->unavailable = 1;
+		fprintf(stderr, "nvidia-firmware: there is no tar program on "
+		    "this machine; the release cannot be unpacked\n");
 		return (-1);
+	}
 	argv[0] = tar;
 	argv[1] = (char *)"-xJf";
 	argv[2] = ctx->tarball;
@@ -523,7 +654,11 @@ nf_fetch_release(struct nf_fetch_ctx *ctx, const char *mirror,
 
 	if (ctx->have_release)
 		return (0);
-	nf_fetch_release_name(version, release, sizeof(release));
+	if (nf_fetch_choose(ctx, mirror != NULL) != 0) {
+		nf_fetch_ctx_free(ctx);
+		return (-1);
+	}
+	nf_fetch_release_name(ctx->arch, version, release, sizeof(release));
 	if (nf_fetch_tmpdir(ctx->tmpdir, sizeof(ctx->tmpdir)) != 0) {
 		fprintf(stderr, "nvidia-firmware: cannot make a directory for "
 		    "the release: %s\n", strerror(errno));
@@ -536,7 +671,7 @@ nf_fetch_release(struct nf_fetch_ctx *ctx, const char *mirror,
 
 		snprintf(path, sizeof(path), "%s/%s", mirror, release);
 		if (!nf_regular_file(path)) {
-			nf_fetch_is_unavailable = 1;
+			ctx->unavailable = 1;
 			nf_fetch_ctx_free(ctx);
 			return (-1);
 		}
@@ -548,9 +683,8 @@ nf_fetch_release(struct nf_fetch_ctx *ctx, const char *mirror,
 			return (-1);
 		}
 	} else {
-		snprintf(url, sizeof(url), "%s/%s/%s", nf_fetch_base(), version,
-		    release);
-		if (nf_fetch_download(url, ctx->tarball) != 0) {
+		nf_fetch_url(ctx->arch, version, release, url, sizeof(url));
+		if (nf_fetch_download(ctx, url, ctx->tarball) != 0) {
 			nf_fetch_ctx_free(ctx);
 			return (-1);
 		}
@@ -624,6 +758,7 @@ nf_fetch_source(struct nf_fetch_ctx *ctx, const char *mirror,
 	}
 	member = nf_fetch_member_of(ctx, name);
 	if (member == NULL) {
+		ctx->unavailable = 1;
 		fprintf(stderr, "nvidia-firmware: the release of the driver "
 		    "%s does not hold %s\n", version, name);
 		return (-1);
@@ -802,7 +937,6 @@ nf_fetch_get(struct nf_fetch *fetch, const char *mirror, const char *version,
 	size_t i;
 	int error = 0;
 
-	nf_fetch_is_unavailable = 0;
 	memset(&ctx, 0, sizeof(ctx));
 	nf_strlist_init(&ctx.members);
 	for (i = 0; i < images->n; i++) {
@@ -839,6 +973,8 @@ nf_fetch_get(struct nf_fetch *fetch, const char *mirror, const char *version,
 			break;
 		}
 	}
+	if (error != 0 && ctx.unavailable)
+		error = NF_FETCH_UNAVAILABLE;
 	nf_fetch_ctx_free(&ctx);
 	if (error != 0) {
 		/*
@@ -846,7 +982,8 @@ nf_fetch_get(struct nf_fetch *fetch, const char *mirror, const char *version,
 		 * thrown away and the boot directory is as it was.
 		 */
 		nf_fetch_free(fetch);
-		return (-1);
+		return (error == NF_FETCH_UNAVAILABLE ? NF_FETCH_UNAVAILABLE :
+		    NF_FETCH_FAILED);
 	}
-	return (0);
+	return (NF_FETCH_OK);
 }
